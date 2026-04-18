@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -13,9 +14,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from agent_prompts import augment_user_message
 from database import db, init_db
 from muti_meta import parse_muti_task_meta
+from pty_manager import PTYManager
 from task_feed import broadcast_tasks_invalidate, register as register_task_feed, unregister as unregister_task_feed
 
 logger = logging.getLogger("uvicorn.error")
+
+pty_manager = PTYManager()
 
 # One lock per task to prevent concurrent generation
 _task_locks: dict[str, asyncio.Lock] = {}
@@ -215,6 +219,57 @@ async def tasks_feed_ws(websocket: WebSocket):
         pass
     finally:
         unregister_task_feed(websocket)
+
+
+@app.websocket("/ws/pty/{tid}")
+async def pty_ws(websocket: WebSocket, tid: str):
+    await websocket.accept()
+    row = await db.fetch_one(
+        """
+        SELECT t.id, a.working_dir FROM tasks t
+        LEFT JOIN agents a ON t.agent_id = a.id WHERE t.id = ?
+        """,
+        tid,
+    )
+    if not row:
+        await websocket.close(code=4004)
+        return
+    cwd = os.path.expanduser(dict(row).get("working_dir") or "~")
+    shell = os.environ.get("SHELL", "/bin/bash")
+    session = pty_manager.create_session(tid, [shell], cwd)
+    session.start()
+    read_task = asyncio.create_task(session.read_loop())
+    queue = session.subscribe()
+
+    async def pump_out() -> None:
+        try:
+            while True:
+                data = await queue.get()
+                if not data:
+                    break
+                await websocket.send_json(
+                    {"type": "bytes", "data": base64.b64encode(data).decode("ascii")}
+                )
+        except Exception:
+            pass
+
+    pump_task = asyncio.create_task(pump_out())
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            mtype = msg.get("type")
+            if mtype == "input" and isinstance(msg.get("text"), str):
+                session.write(msg["text"])
+            elif mtype == "resize":
+                rows = int(msg.get("rows") or 24)
+                cols = int(msg.get("cols") or 80)
+                session.resize(rows, cols)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        pty_manager.remove_session(tid)
+        read_task.cancel()
+        pump_task.cancel()
 
 
 # ── Agent runner ──────────────────────────────────────────────────────────────

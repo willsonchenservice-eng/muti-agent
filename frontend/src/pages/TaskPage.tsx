@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import TaskPtyPanel from "../components/TaskPtyPanel";
 import { getTask } from "../api";
 import type { Message, TaskDetail, TaskStatus } from "../types";
 
@@ -195,28 +196,48 @@ export default function TaskPage() {
         </div>
       </div>
 
-      {/* ── Messages ── */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-        {messages.length === 0 && !generating && (
-          <div className="flex items-center justify-center h-full text-zinc-500 text-sm">
-            {connState === "connecting" ? "连接中…" : "等待对话开始…"}
-          </div>
-        )}
+      <div className="flex-1 flex flex-col min-h-0">
+        {/* ── Messages ── */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+          {messages.length === 0 && !generating && (
+            <div className="flex items-center justify-center h-full text-zinc-500 text-sm">
+              {connState === "connecting" ? "连接中…" : "等待对话开始…"}
+            </div>
+          )}
 
-        {messages.map(msg => (
-          <MessageBubble key={msg.id} msg={msg} showMeta={showMeta} />
-        ))}
+          {messages.map(msg => (
+            <MessageBubble key={msg.id} msg={msg} showMeta={showMeta} />
+          ))}
 
-        {generating && !messages.find(m => (m as StreamingMessage).streaming) && (
-          <div className="flex gap-3">
-            <AgentAvatar />
-            <div className="bg-white border border-zinc-200 rounded-2xl rounded-tl-sm px-4 py-3 shadow-sm">
-              <ThinkingDots />
+          {generating && !messages.find(m => (m as StreamingMessage).streaming) && (
+            <div className="flex gap-3">
+              <AgentAvatar />
+              <div className="bg-white border border-zinc-200 rounded-2xl rounded-tl-sm px-4 py-3 shadow-sm">
+                <ThinkingDots />
+              </div>
+            </div>
+          )}
+
+          <div ref={bottomRef} />
+        </div>
+
+        {/* ── PTY (spec §5.3) ── */}
+        {id && (
+          <div
+            className="flex-shrink-0 border-t border-zinc-200 bg-[#fafafa] flex flex-col overflow-hidden"
+            style={{ height: "clamp(160px, 32vh, 360px)" }}
+          >
+            <div className="px-3 py-1.5 text-xs text-zinc-500 border-b border-zinc-100 flex justify-between items-center gap-2 bg-white">
+              <span className="font-medium text-zinc-600">Shell</span>
+              <span className="font-mono text-zinc-400 truncate" title={task?.working_dir}>
+                {task?.working_dir ?? "…"}
+              </span>
+            </div>
+            <div className="flex-1 min-h-0 p-2 overflow-hidden">
+              <TaskPtyPanel taskId={id} />
             </div>
           </div>
         )}
-
-        <div ref={bottomRef} />
       </div>
 
       {/* ── Input ── */}
@@ -277,7 +298,7 @@ function ThinkingDots() {
       {[0, 1, 2].map(i => (
         <span
           key={i}
-          className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce"
+          className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-bounce"
           style={{ animationDelay: `${i * 150}ms` }}
         />
       ))}

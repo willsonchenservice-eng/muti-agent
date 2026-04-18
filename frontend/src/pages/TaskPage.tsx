@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import TaskPtyPanel from "../components/TaskPtyPanel";
-import { getTask } from "../api";
+import { completeTaskManual, getTask } from "../api";
 import type { Message, TaskDetail, TaskStatus } from "../types";
 
 const AGENT_LABELS: Record<string, string> = {
   claude_code: "Claude Code",
   hermes: "Hermes",
+  ceo: "CEO",
 };
 
 const STATUS_BADGE: Record<TaskStatus, string> = {
@@ -146,6 +147,19 @@ export default function TaskPage() {
     }
   };
 
+  const handleManualComplete = async () => {
+    if (!id) return;
+    if (!confirm("将本任务手动标记为「已完成」？")) return;
+    const summary = window.prompt("可选：结案摘要（留空则不改 last_summary）", "") ?? "";
+    try {
+      await completeTaskManual(id, summary.trim());
+      const t = await getTask(id);
+      setTask(t);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "操作失败");
+    }
+  };
+
   const connDot = connState === "connecting" ? "bg-yellow-400 animate-pulse"
     : connState === "connected" ? (generating ? "bg-blue-400 animate-pulse" : "bg-green-400")
     : "bg-red-400";
@@ -177,6 +191,13 @@ export default function TaskPage() {
             <p className="text-xs text-zinc-500 mt-0.5 truncate">{task.description}</p>
           )}
         </div>
+        <button
+          type="button"
+          onClick={handleManualComplete}
+          className="text-xs px-2 py-1 rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 flex-shrink-0"
+        >
+          标记完成
+        </button>
         <label className="flex items-center gap-1.5 text-xs text-zinc-500 cursor-pointer flex-shrink-0">
           <input
             type="checkbox"

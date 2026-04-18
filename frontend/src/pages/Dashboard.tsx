@@ -34,6 +34,7 @@ function listStatusLabel(status: TaskStatus): string {
 const AGENT_LABELS: Record<string, string> = {
   claude_code: "Claude Code",
   hermes:      "Hermes",
+  ceo:         "CEO",
 };
 
 export default function Dashboard() {

@@ -27,6 +27,11 @@ export const createTask = (data: { title: string; description: string; agent_id:
   req<{ id: string }>("/tasks", { method: "POST", body: JSON.stringify(data) });
 export const deleteTask = (id: string) =>
   req("/tasks/" + id, { method: "DELETE" });
+export const completeTaskManual = (id: string, summary?: string) =>
+  req<{ ok: boolean }>("/tasks/" + id + "/manual-complete", {
+    method: "POST",
+    body: JSON.stringify({ summary: summary ?? "" }),
+  });
 export const stopTask = (id: string) =>
   req("/tasks/" + id + "/stop", { method: "POST" });
 export const restartTask = (id: string) =>

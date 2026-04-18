@@ -9,10 +9,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from agent_prompts import augment_user_message
+from ceo_dispatch import parse_ceo_dispatch
+from ceo_prompts import build_ceo_user_message
 from database import db, init_db
 from muti_meta import parse_muti_task_meta
 from pty_manager import PTYManager
@@ -59,14 +61,19 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _display_agent_text(raw: str) -> str:
+    """Strip CEO dispatch block, then MUTI meta, for UI."""
+    t, _ = parse_ceo_dispatch(raw)
+    return parse_muti_task_meta(t).display_text
+
+
 def _message_for_client(m: dict) -> dict:
     """Agent messages: expose stripped content + rawContent for optional meta toggle."""
     out = {**m}
     if out.get("role") == "agent" and out.get("content"):
         raw = out["content"]
-        meta = parse_muti_task_meta(raw)
         out["rawContent"] = raw
-        out["content"] = meta.display_text
+        out["content"] = _display_agent_text(raw)
     return out
 
 
@@ -80,6 +87,7 @@ async def _persist_agent_reply(
     new_session_id: Optional[str],
 ) -> None:
     meta = parse_muti_task_meta(full_text)
+    display_out = _display_agent_text(full_text)
     await db.execute(
         "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'agent',?,?)",
         agent_msg_id, tid, full_text, now(),
@@ -112,7 +120,7 @@ async def _persist_agent_reply(
     await websocket.send_json({
         "type": "done",
         "id": agent_msg_id,
-        "content": meta.display_text,
+        "content": display_out,
         "rawContent": full_text,
     })
     await websocket.send_json({"type": "status", "generating": False})
@@ -205,6 +213,27 @@ async def get_task(tid: str):
 async def delete_task(tid: str):
     await db.execute("DELETE FROM messages WHERE task_id=?", tid)
     await db.execute("DELETE FROM tasks WHERE id=?", tid)
+    await broadcast_tasks_invalidate()
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{tid}/manual-complete")
+async def manual_complete_task(tid: str, data: dict = Body(default_factory=dict)):
+    """Human override: mark task completed without MUTI meta."""
+    row = await db.fetch_one("SELECT id FROM tasks WHERE id=?", tid)
+    if not row:
+        raise HTTPException(404)
+    summary = (data.get("summary") or "").strip()
+    if summary:
+        await db.execute(
+            "UPDATE tasks SET status='completed', updated_at=?, last_summary=? WHERE id=?",
+            now(), summary, tid,
+        )
+    else:
+        await db.execute(
+            "UPDATE tasks SET status='completed', updated_at=? WHERE id=?",
+            now(), tid,
+        )
     await broadcast_tasks_invalidate()
     return {"ok": True}
 
@@ -373,6 +402,53 @@ async def run_hermes(
     return full_text, new_sid
 
 
+async def run_ceo_agent(
+    user_message: str,
+    working_dir: str,
+    extra_args: list,
+    session_id: Optional[str],
+    on_chunk,
+) -> tuple[str, Optional[str]]:
+    """CEO uses Claude CLI to plan and emit <<<CEO_DISPATCH>>>; requires `claude` on PATH."""
+    rows = await db.fetch_all(
+        "SELECT id, name, type FROM agents WHERE type != 'ceo' ORDER BY created_at"
+    )
+    workers = [dict(r) for r in rows]
+    prompt = build_ceo_user_message(user_message, workers)
+    return await run_claude_code(prompt, working_dir, extra_args, session_id, on_chunk)
+
+
+async def _append_ceo_dispatch_tasks(full_text: str) -> str:
+    """Create child tasks from CEO block; append human-readable footer to stored message."""
+    _, items = parse_ceo_dispatch(full_text)
+    if not items:
+        return full_text
+    notes: list[str] = []
+    for it in items:
+        aid = it.get("agent_id", "")
+        row = await db.fetch_one("SELECT id, type FROM agents WHERE id=?", aid)
+        if not row:
+            notes.append(f"[跳过] 找不到代理 {aid}")
+            continue
+        if dict(row).get("type") == "ceo":
+            notes.append(f"[跳过] 不能向 CEO 再派 CEO 任务: {aid}")
+            continue
+        cid = str(uuid.uuid4())
+        tn = now()
+        title = (it.get("title") or "子任务").strip() or "子任务"
+        desc = (it.get("description") or "").strip()
+        await db.execute(
+            "INSERT INTO tasks (id, title, description, agent_id, status, output_log, created_at, updated_at)"
+            " VALUES (?,?,?,?,'pending','',?,?)",
+            cid, title[:500], desc[:20000], aid, tn, tn,
+        )
+        notes.append(f"已创建任务 `{title}` → {cid}")
+        await broadcast_tasks_invalidate()
+    if not notes:
+        return full_text
+    return full_text + "\n\n---\n**派发结果**\n" + "\n".join(notes)
+
+
 # ── WebSocket ─────────────────────────────────────────────────────────────────
 
 @app.websocket("/ws/tasks/{tid}")
@@ -444,15 +520,21 @@ async def task_ws(websocket: WebSocket, tid: str):
             session_id = task.get("session_id")
             new_session_id: Optional[str] = session_id
             try:
-                augmented = augment_user_message(content)
-                if agent_type == "claude_code":
-                    full_text, new_session_id = await run_claude_code(
-                        augmented, cwd, extra_args, session_id, on_chunk
+                if agent_type == "ceo":
+                    full_text, new_session_id = await run_ceo_agent(
+                        content, cwd, extra_args, session_id, on_chunk
                     )
+                    full_text = await _append_ceo_dispatch_tasks(full_text)
                 else:
-                    full_text, new_session_id = await run_hermes(
-                        augmented, cwd, extra_args, session_id, on_chunk
-                    )
+                    augmented = augment_user_message(content)
+                    if agent_type == "claude_code":
+                        full_text, new_session_id = await run_claude_code(
+                            augmented, cwd, extra_args, session_id, on_chunk
+                        )
+                    else:
+                        full_text, new_session_id = await run_hermes(
+                            augmented, cwd, extra_args, session_id, on_chunk
+                        )
             except Exception as e:
                 logger.error(f"Agent error: {e}")
                 await db.execute(
@@ -513,15 +595,21 @@ async def _trigger_first_message(websocket, tid, task, cwd, extra_args, agent_ty
         session_id = task.get("session_id")
         new_session_id: Optional[str] = session_id
         try:
-            augmented = augment_user_message(desc)
-            if agent_type == "claude_code":
-                full_text, new_session_id = await run_claude_code(
-                    augmented, cwd, extra_args, session_id, on_chunk
+            if agent_type == "ceo":
+                full_text, new_session_id = await run_ceo_agent(
+                    desc, cwd, extra_args, session_id, on_chunk
                 )
+                full_text = await _append_ceo_dispatch_tasks(full_text)
             else:
-                full_text, new_session_id = await run_hermes(
-                    augmented, cwd, extra_args, session_id, on_chunk
-                )
+                augmented = augment_user_message(desc)
+                if agent_type == "claude_code":
+                    full_text, new_session_id = await run_claude_code(
+                        augmented, cwd, extra_args, session_id, on_chunk
+                    )
+                else:
+                    full_text, new_session_id = await run_hermes(
+                        augmented, cwd, extra_args, session_id, on_chunk
+                    )
         except Exception as e:
             logger.error(f"Auto-send error: {e}")
             await db.execute(

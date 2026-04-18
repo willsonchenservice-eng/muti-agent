@@ -5,6 +5,7 @@ import type { Agent, AgentType } from "../types";
 const TYPE_LABELS: Record<AgentType, string> = {
   claude_code: "Claude Code",
   hermes:      "Hermes",
+  ceo:         "CEO（调度）",
 };
 
 const EMPTY_FORM = {
@@ -101,6 +102,7 @@ export default function AgentsPage() {
                 >
                   <option value="claude_code">Claude Code</option>
                   <option value="hermes">Hermes</option>
+                  <option value="ceo">CEO（对话调度，需本机 claude CLI）</option>
                 </select>
               </div>
               <div>
@@ -166,7 +168,7 @@ export default function AgentsPage() {
                   </span>
                 </div>
                 <p className="text-xs text-zinc-500 font-mono">
-                  {a.type === "claude_code" ? "claude" : "hermes"}
+                  {a.type === "claude_code" ? "claude" : a.type === "ceo" ? "ceo" : "hermes"}
                   {a.working_dir !== "~" ? ` · ${a.working_dir}` : ""}
                   {a.extra_args && a.extra_args !== "[]" ? ` ${JSON.parse(a.extra_args).join(" ")}` : ""}
                 </p>

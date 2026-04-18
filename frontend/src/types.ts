@@ -1,4 +1,4 @@
-export type AgentType = "claude_code" | "hermes";
+export type AgentType = "claude_code" | "hermes" | "ceo";
 
 export interface Agent {
   id: string;

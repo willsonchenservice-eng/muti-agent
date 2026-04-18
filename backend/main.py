@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -331,30 +332,45 @@ async def run_hermes(
     session_id: Optional[str],
     on_chunk,
 ) -> tuple[str, Optional[str]]:
-    """Run hermes -q, stream raw output via on_chunk, return (full_text, session_id)."""
-    cmd = ["hermes", "-q", user_message, "--quiet"] + extra_args
+    """Run `hermes chat -q` (single-shot), stream merged stdout/stderr, parse session_id for resume.
+
+    Note: Hermes v2+ requires the `chat` subcommand. Root-level `hermes -q` is invalid and exits
+    without assistant output. `-Q` is programmatic quiet (less banner noise); for chain-of-thought /
+    tool previews add `-v` via agent extra_args (may be very verbose).
+    """
+    cmd = ["hermes", "chat", "-q", user_message, "-Q"] + list(extra_args)
     if session_id:
         cmd += ["--resume", session_id]
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
         cwd=working_dir,
     )
 
     full_text = ""
     assert proc.stdout is not None
     while True:
-        chunk = await proc.stdout.read(256)
+        chunk = await proc.stdout.read(4096)
         if not chunk:
             break
         text = chunk.decode("utf-8", errors="replace")
         full_text += text
         await on_chunk(text)
 
-    await proc.wait()
-    return full_text, session_id  # hermes session management TBD
+    rc = await proc.wait()
+    if rc != 0:
+        raise RuntimeError(
+            f"hermes exited with code {rc}: {full_text[-2000:]!r}"
+        )
+
+    new_sid: Optional[str] = session_id
+    m = re.search(r"session_id:\s*(\S+)", full_text, re.MULTILINE)
+    if m:
+        new_sid = m.group(1).strip()
+
+    return full_text, new_sid
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────

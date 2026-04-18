@@ -1,0 +1,49 @@
+export type AgentType = "claude_code" | "hermes";
+
+export interface Agent {
+  id: string;
+  name: string;
+  type: AgentType;
+  working_dir: string;
+  extra_args: string;
+  created_at: string;
+}
+
+export type TaskStatus =
+  | "pending"
+  | "running"
+  | "ready"
+  | "completed"
+  | "stopped"
+  | "failed"
+  | "awaiting_user";
+
+export interface Task {
+  id: string;
+  title: string;
+  description: string;
+  agent_id: string;
+  agent_name: string;
+  agent_type: AgentType;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+  last_summary?: string | null;
+}
+
+export interface TaskDetail extends Task {
+  working_dir: string;
+  extra_args: string;
+  output_log: string;
+  messages: Message[];
+}
+
+export interface Message {
+  id: string;
+  task_id: string;
+  role: "user" | "agent";
+  content: string;
+  timestamp: string;
+  /** Full agent reply including MUTI_TASK_META (when backend provides it). */
+  rawContent?: string;
+}

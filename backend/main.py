@@ -1,0 +1,473 @@
+import asyncio
+import json
+import logging
+import os
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+
+from agent_prompts import augment_user_message
+from database import db, init_db
+from muti_meta import parse_muti_task_meta
+from task_feed import broadcast_tasks_invalidate, register as register_task_feed, unregister as unregister_task_feed
+
+logger = logging.getLogger("uvicorn.error")
+
+# One lock per task to prevent concurrent generation
+_task_locks: dict[str, asyncio.Lock] = {}
+
+
+def get_lock(tid: str) -> asyncio.Lock:
+    if tid not in _task_locks:
+        _task_locks[tid] = asyncio.Lock()
+    return _task_locks[tid]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    # Add session_id column if missing (migration)
+    try:
+        await db._conn.execute("ALTER TABLE tasks ADD COLUMN session_id TEXT")
+        await db._conn.commit()
+    except Exception:
+        pass
+    try:
+        await db._conn.execute("ALTER TABLE tasks ADD COLUMN last_summary TEXT")
+        await db._conn.commit()
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _message_for_client(m: dict) -> dict:
+    """Agent messages: expose stripped content + rawContent for optional meta toggle."""
+    out = {**m}
+    if out.get("role") == "agent" and out.get("content"):
+        raw = out["content"]
+        meta = parse_muti_task_meta(raw)
+        out["rawContent"] = raw
+        out["content"] = meta.display_text
+    return out
+
+
+async def _persist_agent_reply(
+    websocket: WebSocket,
+    tid: str,
+    task: dict,
+    agent_msg_id: str,
+    full_text: str,
+    session_id: Optional[str],
+    new_session_id: Optional[str],
+) -> None:
+    meta = parse_muti_task_meta(full_text)
+    await db.execute(
+        "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'agent',?,?)",
+        agent_msg_id, tid, full_text, now(),
+    )
+    if new_session_id and new_session_id != session_id:
+        task["session_id"] = new_session_id
+        await db.execute(
+            "UPDATE tasks SET session_id=?, updated_at=? WHERE id=?",
+            new_session_id, now(), tid,
+        )
+
+    if meta.phase == "completed":
+        await db.execute(
+            "UPDATE tasks SET status='completed', updated_at=?, last_summary=? WHERE id=?",
+            now(), meta.summary, tid,
+        )
+    elif meta.phase == "needs_user":
+        await db.execute(
+            "UPDATE tasks SET status='awaiting_user', updated_at=? WHERE id=?",
+            now(), tid,
+        )
+    else:
+        await db.execute(
+            "UPDATE tasks SET status='ready', updated_at=? WHERE id=?",
+            now(), tid,
+        )
+
+    await broadcast_tasks_invalidate()
+
+    await websocket.send_json({
+        "type": "done",
+        "id": agent_msg_id,
+        "content": meta.display_text,
+        "rawContent": full_text,
+    })
+    await websocket.send_json({"type": "status", "generating": False})
+
+
+# ── Agents ────────────────────────────────────────────────────────────────────
+
+@app.get("/api/agents")
+async def list_agents():
+    rows = await db.fetch_all("SELECT * FROM agents ORDER BY created_at DESC")
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/agents", status_code=201)
+async def create_agent(data: dict):
+    aid = str(uuid.uuid4())
+    await db.execute(
+        "INSERT INTO agents (id, name, type, working_dir, extra_args, created_at) VALUES (?,?,?,?,?,?)",
+        aid, data["name"], data["type"],
+        data.get("working_dir", "~"),
+        json.dumps(data.get("extra_args", [])),
+        now(),
+    )
+    return {"id": aid}
+
+
+@app.put("/api/agents/{aid}")
+async def update_agent(aid: str, data: dict):
+    await db.execute(
+        "UPDATE agents SET name=?, type=?, working_dir=?, extra_args=? WHERE id=?",
+        data["name"], data["type"],
+        data.get("working_dir", "~"),
+        json.dumps(data.get("extra_args", [])),
+        aid,
+    )
+    return {"ok": True}
+
+
+@app.delete("/api/agents/{aid}")
+async def delete_agent(aid: str):
+    await db.execute("DELETE FROM agents WHERE id=?", aid)
+    return {"ok": True}
+
+
+# ── Tasks ─────────────────────────────────────────────────────────────────────
+
+@app.get("/api/tasks")
+async def list_tasks():
+    rows = await db.fetch_all("""
+        SELECT t.id, t.title, t.description, t.status, t.created_at, t.updated_at,
+               t.last_summary,
+               a.name AS agent_name, a.type AS agent_type
+        FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id
+        ORDER BY t.created_at DESC
+    """)
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/tasks", status_code=201)
+async def create_task(data: dict):
+    tid = str(uuid.uuid4())
+    t = now()
+    await db.execute(
+        "INSERT INTO tasks (id, title, description, agent_id, status, output_log, created_at, updated_at)"
+        " VALUES (?,?,?,?,'pending','',?,?)",
+        tid, data["title"], data.get("description", ""), data["agent_id"], t, t,
+    )
+    await broadcast_tasks_invalidate()
+    return {"id": tid}
+
+
+@app.get("/api/tasks/{tid}")
+async def get_task(tid: str):
+    row = await db.fetch_one("""
+        SELECT t.*, a.name AS agent_name, a.type AS agent_type, a.working_dir, a.extra_args
+        FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id
+        WHERE t.id = ?
+    """, tid)
+    if not row:
+        raise HTTPException(404)
+    result = dict(row)
+    msgs = await db.fetch_all(
+        "SELECT * FROM messages WHERE task_id=? ORDER BY timestamp", tid
+    )
+    result["messages"] = [_message_for_client(dict(m)) for m in msgs]
+    return result
+
+
+@app.delete("/api/tasks/{tid}")
+async def delete_task(tid: str):
+    await db.execute("DELETE FROM messages WHERE task_id=?", tid)
+    await db.execute("DELETE FROM tasks WHERE id=?", tid)
+    await broadcast_tasks_invalidate()
+    return {"ok": True}
+
+
+@app.websocket("/ws/tasks-feed")
+async def tasks_feed_ws(websocket: WebSocket):
+    await websocket.accept()
+    register_task_feed(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        unregister_task_feed(websocket)
+
+
+# ── Agent runner ──────────────────────────────────────────────────────────────
+
+async def run_claude_code(
+    user_message: str,
+    working_dir: str,
+    extra_args: list,
+    session_id: Optional[str],
+    on_chunk,
+) -> tuple[str, Optional[str]]:
+    """Run claude -p, stream text chunks via on_chunk, return (full_text, new_session_id)."""
+    cmd = [
+        "claude", "-p", user_message,
+        "--output-format", "stream-json",
+        "--verbose",
+    ] + extra_args
+    if session_id:
+        cmd += ["--resume", session_id]
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=working_dir,
+    )
+
+    full_text = ""
+    new_session_id = session_id
+
+    assert proc.stdout is not None
+    async for raw_line in proc.stdout:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        etype = event.get("type")
+        if etype == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "text":
+                    text = block["text"]
+                    full_text += text
+                    await on_chunk(text)
+        elif etype == "result":
+            new_session_id = event.get("session_id") or new_session_id
+
+    await proc.wait()
+    return full_text, new_session_id
+
+
+async def run_hermes(
+    user_message: str,
+    working_dir: str,
+    extra_args: list,
+    session_id: Optional[str],
+    on_chunk,
+) -> tuple[str, Optional[str]]:
+    """Run hermes -q, stream raw output via on_chunk, return (full_text, session_id)."""
+    cmd = ["hermes", "-q", user_message, "--quiet"] + extra_args
+    if session_id:
+        cmd += ["--resume", session_id]
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=working_dir,
+    )
+
+    full_text = ""
+    assert proc.stdout is not None
+    while True:
+        chunk = await proc.stdout.read(256)
+        if not chunk:
+            break
+        text = chunk.decode("utf-8", errors="replace")
+        full_text += text
+        await on_chunk(text)
+
+    await proc.wait()
+    return full_text, session_id  # hermes session management TBD
+
+
+# ── WebSocket ─────────────────────────────────────────────────────────────────
+
+@app.websocket("/ws/tasks/{tid}")
+async def task_ws(websocket: WebSocket, tid: str):
+    await websocket.accept()
+
+    row = await db.fetch_one("""
+        SELECT t.*, a.type AS agent_type, a.working_dir, a.extra_args
+        FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id
+        WHERE t.id = ?
+    """, tid)
+    if not row:
+        await websocket.close(code=4004)
+        return
+
+    task = dict(row)
+    cwd = os.path.expanduser(task.get("working_dir") or "~")
+    extra_args = json.loads(task.get("extra_args") or "[]")
+    agent_type = task["agent_type"]
+
+    # Send message history
+    msgs = await db.fetch_all(
+        "SELECT id, role, content, timestamp FROM messages WHERE task_id=? ORDER BY timestamp", tid
+    )
+    await websocket.send_json({
+        "type": "history",
+        "messages": [_message_for_client(dict(m)) for m in msgs],
+    })
+    await websocket.send_json({"type": "status", "generating": False})
+
+    # If no history yet and task has a description, auto-kick it off
+    if not msgs and task.get("description", "").strip():
+        asyncio.create_task(_trigger_first_message(websocket, tid, task, cwd, extra_args, agent_type))
+
+    lock = get_lock(tid)
+
+    async def send_message(content: str):
+        """Process one user message and stream agent response."""
+        async with lock:
+            # Save user message
+            msg_id = str(uuid.uuid4())
+            await db.execute(
+                "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'user',?,?)",
+                msg_id, tid, content, now(),
+            )
+            await websocket.send_json({
+                "type": "message",
+                "id": msg_id,
+                "role": "user",
+                "content": content,
+            })
+
+            await db.execute(
+                "UPDATE tasks SET status='running', updated_at=? WHERE id=?", now(), tid
+            )
+            await websocket.send_json({"type": "status", "generating": True})
+
+            agent_msg_id = str(uuid.uuid4())
+            full_text = ""
+
+            async def on_chunk(text: str):
+                nonlocal full_text
+                full_text += text
+                try:
+                    await websocket.send_json({"type": "chunk", "id": agent_msg_id, "data": text})
+                except Exception:
+                    pass
+
+            session_id = task.get("session_id")
+            new_session_id: Optional[str] = session_id
+            try:
+                augmented = augment_user_message(content)
+                if agent_type == "claude_code":
+                    full_text, new_session_id = await run_claude_code(
+                        augmented, cwd, extra_args, session_id, on_chunk
+                    )
+                else:
+                    full_text, new_session_id = await run_hermes(
+                        augmented, cwd, extra_args, session_id, on_chunk
+                    )
+            except Exception as e:
+                logger.error(f"Agent error: {e}")
+                await db.execute(
+                    "UPDATE tasks SET status='failed', updated_at=? WHERE id=?",
+                    now(), tid,
+                )
+                await broadcast_tasks_invalidate()
+                await websocket.send_json({"type": "error", "message": str(e)})
+                await websocket.send_json({"type": "status", "generating": False})
+                return
+
+            await _persist_agent_reply(
+                websocket, tid, task, agent_msg_id, full_text, session_id, new_session_id
+            )
+
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            if msg.get("type") == "send":
+                content = msg.get("content", "").strip()
+                if content:
+                    asyncio.create_task(send_message(content))
+    except (WebSocketDisconnect, Exception):
+        pass
+
+
+async def _trigger_first_message(websocket, tid, task, cwd, extra_args, agent_type):
+    """Auto-send task description as first message after a brief delay."""
+    await asyncio.sleep(0.5)
+    desc = task.get("description", "").strip()
+    if not desc:
+        return
+    lock = get_lock(tid)
+    async with lock:
+        # Save user message
+        msg_id = str(uuid.uuid4())
+        await db.execute(
+            "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'user',?,?)",
+            msg_id, tid, desc, now(),
+        )
+        try:
+            await websocket.send_json({"type": "message", "id": msg_id, "role": "user", "content": desc})
+            await websocket.send_json({"type": "status", "generating": True})
+        except Exception:
+            return
+
+        agent_msg_id = str(uuid.uuid4())
+        full_text = ""
+
+        async def on_chunk(text: str):
+            nonlocal full_text
+            full_text += text
+            try:
+                await websocket.send_json({"type": "chunk", "id": agent_msg_id, "data": text})
+            except Exception:
+                pass
+
+        session_id = task.get("session_id")
+        new_session_id: Optional[str] = session_id
+        try:
+            augmented = augment_user_message(desc)
+            if agent_type == "claude_code":
+                full_text, new_session_id = await run_claude_code(
+                    augmented, cwd, extra_args, session_id, on_chunk
+                )
+            else:
+                full_text, new_session_id = await run_hermes(
+                    augmented, cwd, extra_args, session_id, on_chunk
+                )
+        except Exception as e:
+            logger.error(f"Auto-send error: {e}")
+            await db.execute(
+                "UPDATE tasks SET status='failed', updated_at=? WHERE id=?",
+                now(), tid,
+            )
+            await broadcast_tasks_invalidate()
+            try:
+                await websocket.send_json({"type": "error", "message": str(e)})
+                await websocket.send_json({"type": "status", "generating": False})
+            except Exception:
+                pass
+            return
+
+        try:
+            await _persist_agent_reply(
+                websocket, tid, task, agent_msg_id, full_text, session_id, new_session_id
+            )
+        except Exception:
+            pass

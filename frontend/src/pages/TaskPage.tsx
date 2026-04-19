@@ -1,23 +1,24 @@
+import { IconArrowLeft, IconTerminal, IconCheck } from "../components/icons";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import CeoOrchestrationPanel from "../components/CeoOrchestrationPanel";
 import TaskPtyPanel from "../components/TaskPtyPanel";
-import { completeTaskManual, getTask } from "../api";
+import { ceoReview, completeTaskManual, getOrchestration, getTask } from "../api";
 import type { Message, TaskDetail, TaskStatus } from "../types";
 
 const AGENT_LABELS: Record<string, string> = {
   claude_code: "Claude Code",
-  hermes: "Hermes",
-  ceo: "CEO",
+  hermes:      "Hermes",
+  ceo:         "CEO",
 };
 
-const STATUS_BADGE: Record<TaskStatus, string> = {
-  pending:        "text-zinc-400",
-  running:        "text-orange-600",
-  ready:          "text-zinc-500",
-  completed:      "text-emerald-600",
-  stopped:        "text-amber-600",
-  failed:         "text-red-600",
-  awaiting_user:  "text-violet-600",
+const STATUS_PILL: Record<TaskStatus, string> = {
+  pending:        "",
+  running:        "running",
+  ready:          "",
+  completed:      "done",
+  stopped:        "",
+  failed:         "failed",
+  awaiting_user:  "",
 };
 
 type ConnState = "connecting" | "connected" | "disconnected";
@@ -30,10 +31,12 @@ interface StreamingMessage {
   rawContent?: string;
 }
 
-export default function TaskPage() {
-  const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
+interface TaskPageProps {
+  id: string;
+  goto?: (route: string) => void;
+}
 
+export default function TaskPage({ id, goto }: TaskPageProps) {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [messages, setMessages] = useState<(Message | StreamingMessage)[]>([]);
   const [generating, setGenerating] = useState(false);
@@ -42,6 +45,8 @@ export default function TaskPage() {
   const [showMeta, setShowMeta] = useState(
     () => localStorage.getItem("muti_show_meta") === "1",
   );
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [shellOpen, setShellOpen] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -52,7 +57,26 @@ export default function TaskPage() {
     getTask(id).then(setTask);
   }, [id]);
 
-  // Auto-scroll to bottom on new messages
+  useEffect(() => {
+    setShellOpen(false);
+  }, [id]);
+
+  useEffect(() => {
+    if (!id || task?.agent_type !== "ceo") return;
+    const tick = async () => {
+      try {
+        const { children } = await getOrchestration(id);
+        setTask(prev =>
+          prev ? { ...prev, orchestration_children: children } : null,
+        );
+      } catch {
+        /* ignore */
+      }
+    };
+    const iv = setInterval(tick, 4000);
+    return () => clearInterval(iv);
+  }, [id, task?.agent_type]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
@@ -76,7 +100,6 @@ export default function TaskPage() {
       } else if (msg.type === "status") {
         setGenerating(msg.generating ?? false);
       } else if (msg.type === "message") {
-        // A complete message (user or agent) added instantly
         setMessages(prev => {
           const exists = prev.find(m => m.id === msg.id);
           if (exists) return prev;
@@ -90,11 +113,9 @@ export default function TaskPage() {
           }];
         });
       } else if (msg.type === "chunk") {
-        // Streaming chunk for an agent message
         setMessages(prev => {
           const idx = prev.findIndex(m => m.id === msg.id);
           if (idx === -1) {
-            // New streaming message
             return [...prev, {
               id: msg.id,
               task_id: id!,
@@ -109,7 +130,6 @@ export default function TaskPage() {
           return updated;
         });
       } else if (msg.type === "done") {
-        // Mark streaming as complete
         setMessages(prev => prev.map(m =>
           m.id === msg.id ? {
             ...m,
@@ -147,6 +167,21 @@ export default function TaskPage() {
     }
   };
 
+  const handleCeoReview = async () => {
+    if (!id) return;
+    setReviewBusy(true);
+    try {
+      await ceoReview(id);
+      const t = await getTask(id);
+      setTask(t);
+      setMessages(t.messages);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "CEO 检查失败");
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
   const handleManualComplete = async () => {
     if (!id) return;
     if (!confirm("将本任务手动标记为「已完成」？")) return;
@@ -160,110 +195,127 @@ export default function TaskPage() {
     }
   };
 
-  const connDot = connState === "connecting" ? "bg-yellow-400 animate-pulse"
-    : connState === "connected" ? (generating ? "bg-blue-400 animate-pulse" : "bg-green-400")
-    : "bg-red-400";
+  const connColor = connState === "connecting" ? "var(--warn)"
+    : connState === "connected" ? (generating ? "var(--accent)" : "var(--ok)")
+    : "var(--err)";
 
   const connLabel = connState === "connecting" ? "连接中"
     : connState === "connected" ? (generating ? "生成中…" : "已连接")
     : "已断开";
 
   return (
-    <div className="h-full flex flex-col bg-[#fafafa]">
-      {/* ── Header ── */}
-      <div className="flex-shrink-0 border-b border-zinc-200 px-5 py-3 flex items-center gap-3 bg-white">
+    <div className="chat" style={{ height: "100%" }}>
+      {/* Header */}
+      <div className="chat-head">
         <button
-          onClick={() => navigate("/")}
-          className="text-zinc-500 hover:text-zinc-800 text-sm transition-colors"
+          className="btn ghost"
+          style={{ padding: "4px 8px" }}
+          onClick={() => goto?.("dashboard")}
         >
-          ←
+          <IconArrowLeft size={14} />
         </button>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="text-zinc-900 font-medium truncate">{task?.title ?? "…"}</h1>
-            {task && (
-              <span className="text-xs text-zinc-500 flex-shrink-0">
-                {AGENT_LABELS[task.agent_type] ?? task.agent_type} · {task.agent_name}
+        <div className="meta" style={{ flex: 1, minWidth: 0 }}>
+          <div className="name" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {task?.title ?? "…"}
+            <span style={{ fontSize: 11, color: "var(--ink-4)", fontWeight: 400 }}>
+              {AGENT_LABELS[task?.agent_type ?? ""] ?? task?.agent_type}
+            </span>
+            {task?.status && STATUS_PILL[task.status] && (
+              <span className={`pill ${STATUS_PILL[task.status]}`} style={{ padding: "2px 8px", fontSize: 10 }}>
+                {task.status}
               </span>
             )}
           </div>
-          {task?.description && (
-            <p className="text-xs text-zinc-500 mt-0.5 truncate">{task.description}</p>
-          )}
+          <div className="who">
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: connColor }} />
+              {connLabel}
+            </span>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={handleManualComplete}
-          className="text-xs px-2 py-1 rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 flex-shrink-0"
-        >
-          标记完成
-        </button>
-        <label className="flex items-center gap-1.5 text-xs text-zinc-500 cursor-pointer flex-shrink-0">
-          <input
-            type="checkbox"
-            checked={showMeta}
-            onChange={e => {
-              const v = e.target.checked;
+        <div className="right" style={{ gap: 8 }}>
+          <button
+            className="btn ghost"
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            onClick={() => {
+              const v = !showMeta;
               setShowMeta(v);
               localStorage.setItem("muti_show_meta", v ? "1" : "0");
             }}
-            className="rounded border-zinc-300"
-          />
-          显示协议 meta
-        </label>
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          <span className={`w-2 h-2 rounded-full ${connDot}`} />
-          <span className="text-xs text-zinc-500">{connLabel}</span>
+          >
+            {showMeta ? "隐藏 meta" : "显示 meta"}
+          </button>
+          <button
+            className="btn"
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            onClick={handleManualComplete}
+          >
+            <IconCheck size={12} />
+            标记完成
+          </button>
+          {task?.agent_type === "ceo" && (
+            <button
+              className="btn accent"
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={handleCeoReview}
+              disabled={reviewBusy}
+            >
+              {reviewBusy ? "检查中…" : "CEO 检查"}
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col min-h-0">
-        {/* ── Messages ── */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
-          {messages.length === 0 && !generating && (
-            <div className="flex items-center justify-center h-full text-zinc-500 text-sm">
-              {connState === "connecting" ? "连接中…" : "等待对话开始…"}
-            </div>
-          )}
+      {task?.agent_type === "ceo" && (
+        <CeoOrchestrationPanel
+          items={task.orchestration_children ?? []}
+          reviewBusy={reviewBusy}
+          onCeoReview={handleCeoReview}
+        />
+      )}
 
-          {messages.map(msg => (
-            <MessageBubble key={msg.id} msg={msg} showMeta={showMeta} />
-          ))}
+      {/* Messages */}
+      <div className="chat-body">
+        {messages.length === 0 && !generating && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "var(--ink-4)", fontSize: 13 }}>
+            {connState === "connecting" ? "连接中…" : "等待对话开始…"}
+          </div>
+        )}
 
-          {generating && !messages.find(m => (m as StreamingMessage).streaming) && (
-            <div className="flex gap-3">
-              <AgentAvatar />
-              <div className="bg-white border border-zinc-200 rounded-2xl rounded-tl-sm px-4 py-3 shadow-sm">
+        {messages.map(msg => (
+          <MessageBubble key={msg.id} msg={msg} showMeta={showMeta} />
+        ))}
+
+        {generating && !messages.find(m => (m as StreamingMessage).streaming) && (
+          <div className="msg">
+            <div className="av ag">🤖</div>
+            <div className="bubble">
+              <div className="content" style={{ fontSize: 13 }}>
                 <ThinkingDots />
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          <div ref={bottomRef} />
-        </div>
+        <div ref={bottomRef} />
+      </div>
 
-        {/* ── PTY (spec §5.3) ── */}
-        {id && (
-          <div
-            className="flex-shrink-0 border-t border-zinc-200 bg-[#fafafa] flex flex-col overflow-hidden"
-            style={{ height: "clamp(160px, 32vh, 360px)" }}
-          >
-            <div className="px-3 py-1.5 text-xs text-zinc-500 border-b border-zinc-100 flex justify-between items-center gap-2 bg-white">
-              <span className="font-medium text-zinc-600">Shell</span>
-              <span className="font-mono text-zinc-400 truncate" title={task?.working_dir}>
+      {/* Shell + Input */}
+      <div className="chat-input">
+        {shellOpen && id && (
+          <div style={{ marginBottom: 12, borderRadius: 8, overflow: "hidden", border: "1px solid var(--line)" }}>
+            <div style={{ padding: "6px 12px", fontSize: 11, color: "var(--ink-4)", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--bg-sub)" }}>
+              <span style={{ fontWeight: 500, color: "var(--ink-2)" }}>Shell</span>
+              <span style={{ fontFamily: "var(--font-mono)" }} title={task?.working_dir}>
                 {task?.working_dir ?? "…"}
               </span>
             </div>
-            <div className="flex-1 min-h-0 p-2 overflow-hidden">
+            <div style={{ height: 220, background: "#0E0F12" }}>
               <TaskPtyPanel taskId={id} />
             </div>
           </div>
         )}
-      </div>
-
-      {/* ── Input ── */}
-      <div className="flex-shrink-0 border-t border-zinc-200 bg-white px-4 py-3">
-        <div className="flex items-end gap-3">
+        <div className="box">
           <textarea
             ref={inputRef}
             value={input}
@@ -272,22 +324,35 @@ export default function TaskPage() {
             rows={1}
             placeholder={
               connState !== "connected" ? "未连接"
-              : generating ? "Agent 正在生成回复…"
-              : "输入消息，Enter 发送（Shift+Enter 换行）"
+                : generating ? "Agent 正在生成回复…"
+                : "输入消息，Enter 发送（Shift+Enter 换行）"
             }
             disabled={connState !== "connected" || generating}
-            className="flex-1 bg-white border border-zinc-200 focus:ring-2 focus:ring-orange-200 focus:border-[#c15f3c] rounded-xl
-                       px-4 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 resize-none
-                       focus:outline-none disabled:opacity-40 transition-colors"
-            style={{ maxHeight: "160px", overflowY: "auto" }}
+            style={{
+              fontSize: 13,
+              lineHeight: 1.5,
+              minHeight: 24,
+              maxHeight: 140,
+            }}
             autoFocus
           />
+        </div>
+        <div className="tools">
           <button
+            className={`btn ${shellOpen ? "accent" : "ghost"}`}
+            style={{ padding: "4px 10px", fontSize: 12 }}
+            onClick={() => setShellOpen(o => !o)}
+            disabled={!id}
+          >
+            <IconTerminal size={12} />
+            Shell
+          </button>
+          <div className="spacer" />
+          <button
+            className="btn primary"
+            style={{ padding: "4px 14px", fontSize: 12 }}
             onClick={sendMessage}
             disabled={!input.trim() || connState !== "connected" || generating}
-            className="flex-shrink-0 px-4 py-2.5 bg-[#c15f3c] hover:bg-[#a85032]
-                       disabled:opacity-40 text-white text-sm font-medium rounded-xl
-                       transition-colors"
           >
             发送
           </button>
@@ -297,32 +362,12 @@ export default function TaskPage() {
   );
 }
 
-function AgentAvatar() {
-  return (
-    <div className="w-7 h-7 rounded-full bg-orange-100 border border-orange-200 flex items-center justify-center flex-shrink-0 mt-0.5">
-      <span className="text-xs">🤖</span>
-    </div>
-  );
-}
-
-function UserAvatar() {
-  return (
-    <div className="w-7 h-7 rounded-full bg-zinc-200 flex items-center justify-center flex-shrink-0 mt-0.5">
-      <span className="text-xs">👤</span>
-    </div>
-  );
-}
-
 function ThinkingDots() {
   return (
-    <div className="flex gap-1 items-center py-1">
-      {[0, 1, 2].map(i => (
-        <span
-          key={i}
-          className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-bounce"
-          style={{ animationDelay: `${i * 150}ms` }}
-        />
-      ))}
+    <div className="thought" style={{ display: "flex", alignItems: "center", gap: 4, padding: 0, border: "none", background: "transparent" }}>
+      <span className="dots">
+        <span /><span /><span />
+      </span>
     </div>
   );
 }
@@ -333,7 +378,6 @@ function MessageBubble({ msg, showMeta }: { msg: Message | StreamingMessage; sho
   const raw = "rawContent" in msg ? msg.rawContent : undefined;
   const display = !isUser && showMeta && raw ? raw : msg.content;
 
-  // Format agent content: preserve line breaks, basic code blocks
   const renderContent = (content: string) => {
     if (!content) return null;
     return content.split("\n").map((line, i) => (
@@ -346,23 +390,44 @@ function MessageBubble({ msg, showMeta }: { msg: Message | StreamingMessage; sho
 
   if (isUser) {
     return (
-      <div className="flex gap-3 justify-end">
-        <div className="max-w-[75%] bg-[#c15f3c] text-white rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm leading-relaxed">
-          {renderContent(msg.content)}
+      <div className="msg" style={{ justifyContent: "flex-end" }}>
+        <div className="bubble">
+          <div className="name-line" style={{ justifyContent: "flex-end" }}>
+            <span style={{ color: "var(--ink-3)" }}>You</span>
+          </div>
+          <div className="content" style={{
+            background: "var(--accent)",
+            color: "white",
+            borderRadius: "12px",
+            borderTopRightRadius: 2,
+            padding: "10px 14px",
+          }}>
+            {renderContent(display)}
+          </div>
         </div>
-        <UserAvatar />
       </div>
     );
   }
 
   return (
-    <div className="flex gap-3">
-      <AgentAvatar />
-      <div className="max-w-[85%] bg-white border border-zinc-200 text-zinc-800 rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed shadow-sm">
-        {renderContent(display)}
-        {isStreaming && (
-          <span className="inline-block w-0.5 h-4 bg-orange-400 animate-pulse ml-0.5 align-middle" />
-        )}
+    <div className="msg">
+      <div className="av ag">🤖</div>
+      <div className="bubble">
+        <div className="name-line">
+          <b>Agent</b>
+        </div>
+        <div className="content" style={{
+          background: "var(--bg-elev)",
+          border: "1px solid var(--line)",
+          borderRadius: "12px",
+          borderTopLeftRadius: 2,
+          padding: "10px 14px",
+        }}>
+          {renderContent(display)}
+          {isStreaming && (
+            <span style={{ display: "inline-block", width: 2, height: 16, background: "var(--accent)", marginLeft: 4, verticalAlign: "middle", animation: "pulse 1s ease-in-out infinite" }} />
+          )}
+        </div>
       </div>
     </div>
   );

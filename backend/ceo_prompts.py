@@ -37,3 +37,18 @@ def build_ceo_user_message(user_text: str, workers: list[dict]) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def build_ceo_review_prompt(child_blocks: str) -> str:
+    """Summarize dispatched children for a CEO follow-up review (no user chat line)."""
+    return (
+        "你是多 Agent 工作流中的 **CEO**。下面列出了你已派发的子任务及其当前状态与执行摘录。\n"
+        "请给出：\n"
+        "1) 每个子任务是否达标、主要风险或缺口\n"
+        "2) 整体结论\n"
+        "3) 建议的下一步（若无需则说明）\n\n"
+        "---\n"
+        f"{child_blocks.strip()}\n\n"
+        "---\n"
+        "请用中文、分节书写。不要输出 <<<CEO_DISPATCH>>>，除非你确定要再派新任务；若需再派，仍放在回复末尾。"
+    )

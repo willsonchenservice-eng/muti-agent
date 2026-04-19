@@ -1,48 +1,165 @@
-import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Sidebar } from "./components/Sidebar";
+import { Topbar } from "./components/Topbar";
+import { Tweaks, type TweaksConfig } from "./components/Tweaks";
 import Dashboard from "./pages/Dashboard";
 import AgentsPage from "./pages/AgentsPage";
 import TaskPage from "./pages/TaskPage";
+import CeoDeskPage from "./pages/CeoDeskPage";
+import { getAgents, getTasks } from "./api";
 
-function Sidebar() {
-  const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-      isActive
-        ? "bg-zinc-200 text-zinc-900"
-        : "text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100"
-    }`;
+type Route = "dashboard" | "new" | "tasks" | "market" | "settings" | "ceo" | `task:${string}`;
+
+const ROUTE_LABELS: Partial<Record<string, [string, string]>> = {
+  dashboard: ["工作台", "总览"],
+  new: ["工作台", "新建任务"],
+  tasks: ["工作台", "任务列表"],
+  market: ["Agents", "市场"],
+  settings: ["系统", "设置"],
+};
+
+export default function App() {
+  const [route, setRoute] = useState<Route>("dashboard");
+  const [taskCount, setTaskCount] = useState(0);
+  const [agentCount, setAgentCount] = useState(0);
+  const [tweaks, setTweaks] = useState<TweaksConfig>(() => {
+    try {
+      const saved = localStorage.getItem("orchestra.tweaks");
+      if (saved) return JSON.parse(saved);
+    } catch { }
+    return { theme: "light", tone: "neutral", accent: "blue", density: "default" };
+  });
+  const [tweaksOpen, setTweaksOpen] = useState(false);
+
+  // Persist tweaks
+  useEffect(() => {
+    localStorage.setItem("orchestra.tweaks", JSON.stringify(tweaks));
+  }, [tweaks]);
+
+  // Apply tweaks on mount
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", tweaks.theme === "dark" ? "dark" : "light");
+    document.documentElement.setAttribute("data-tone", tweaks.tone);
+    const accents = {
+      blue: { a: "oklch(0.62 0.18 255)" },
+      violet: { a: "oklch(0.58 0.18 300)" },
+      green: { a: "oklch(0.60 0.14 155)" },
+      amber: { a: "oklch(0.70 0.17 55)" },
+    };
+    document.documentElement.style.setProperty("--accent", (accents as any)[tweaks.accent]?.a || accents.blue.a);
+  }, []);
+
+  // Load counts
+  useEffect(() => {
+    Promise.all([getTasks(), getAgents()])
+      .then(([tasks, agents]) => {
+        setTaskCount(tasks.length);
+        setAgentCount(agents.length);
+      })
+      .catch(console.error);
+  }, [route]);
+
+  let breadcrumb: [string, string] = ["工作台", route];
+  if (route.startsWith("task:")) {
+    breadcrumb = ["任务详情", "执行中"];
+  } else if (route === "ceo") {
+    breadcrumb = ["CEO", "工作台"];
+  } else if (ROUTE_LABELS[route as keyof typeof ROUTE_LABELS]) {
+    breadcrumb = ROUTE_LABELS[route as keyof typeof ROUTE_LABELS]!;
+  }
+
+  const handleGoto = (r: string) => {
+    if (r.startsWith("task:")) {
+      const taskId = r.slice(5);
+      setRoute(`task:${taskId}` as Route);
+    } else {
+      setRoute(r as Route);
+    }
+  };
+
+  const renderPage = () => {
+    if (route.startsWith("task:")) {
+      const taskId = route.slice(5);
+      return <TaskPage id={taskId} goto={handleGoto} />;
+    }
+
+    switch (route) {
+      case "dashboard":
+      case "tasks":
+      case "new":
+        return <Dashboard goto={handleGoto} />;
+      case "market":
+        return <AgentsPage />;
+      case "ceo":
+        return <CeoDeskPage goto={handleGoto} />;
+      case "settings":
+        return <SettingsPage />;
+      default:
+        return <Dashboard goto={handleGoto} />;
+    }
+  };
 
   return (
-    <aside className="w-52 flex-shrink-0 bg-[#f4f4f5] border-r border-zinc-200 flex flex-col">
-      <div className="px-4 py-5 border-b border-zinc-200">
-        <Link to="/" className="text-zinc-900 font-bold text-lg tracking-tight">
-          Multi-Agent Hub
-        </Link>
+    <div className="app" data-density={tweaks.density === "default" ? "" : tweaks.density} data-variant="cards">
+      <Sidebar route={route} setRoute={setRoute} taskCount={taskCount} agentCount={agentCount} />
+      <div className="main">
+        <Topbar breadcrumb={breadcrumb} onTweaksClick={() => setTweaksOpen(true)} />
+        {renderPage()}
       </div>
-      <nav className="p-3 flex flex-col gap-1">
-        <NavLink to="/" end className={linkClass}>
-          <span>📋</span> Tasks
-        </NavLink>
-        <NavLink to="/agents" className={linkClass}>
-          <span>🤖</span> Agents
-        </NavLink>
-      </nav>
-    </aside>
+      <Tweaks
+        open={tweaksOpen}
+        value={tweaks}
+        onChange={setTweaks}
+        onClose={() => setTweaksOpen(false)}
+      />
+    </div>
   );
 }
 
-export default function App() {
+function SettingsPage() {
   return (
-    <BrowserRouter>
-      <div className="flex h-full">
-        <Sidebar />
-        <main className="flex-1 overflow-hidden bg-[#fafafa]">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/agents" element={<AgentsPage />} />
-            <Route path="/tasks/:id" element={<TaskPage />} />
-          </Routes>
-        </main>
+    <div className="page">
+      <div className="page-head">
+        <h1>设置</h1>
       </div>
-    </BrowserRouter>
+      <div className="set-grid">
+        <div style={{ padding: "0 10px" }}>
+          <button className="item active" style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 10px", borderRadius: 6 }}>
+            通用
+          </button>
+        </div>
+        <div>
+          <div className="setgroup">
+            <h3>外观</h3>
+            <div className="desc">界面主题、字体与密度设置</div>
+            <div className="setrow">
+              <div>
+                <div className="title">亮色 / 暗色模式</div>
+                <div className="sub">根据系统偏好自动切换</div>
+              </div>
+              <div className="toggle on" />
+            </div>
+            <div className="setrow">
+              <div>
+                <div className="title">紧凑模式</div>
+                <div className="sub">减少内边距，显示更多内容</div>
+              </div>
+              <div className="toggle" />
+            </div>
+          </div>
+
+          <div className="setgroup">
+            <h3>后端配置</h3>
+            <div className="setrow">
+              <div>
+                <div className="title">API 地址</div>
+                <div className="sub">http://localhost:8000</div>
+              </div>
+              <div className="keybox">已连接</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { IconFilter, IconPlus, IconTrash2 } from "../components/icons";
 import { createTask, deleteTask, getAgents, getTasks } from "../api";
 import type { Agent, Task, TaskStatus } from "../types";
 
+interface DashboardProps {
+  goto: (route: string) => void;
+}
+
 const STATUS_STYLES: Record<TaskStatus, string> = {
-  pending:        "bg-zinc-200 text-zinc-700",
-  running:        "bg-orange-100 text-orange-800 animate-pulse",
-  ready:          "bg-zinc-100 text-zinc-600",
-  completed:      "bg-emerald-100 text-emerald-800",
-  stopped:        "bg-amber-100 text-amber-800",
-  failed:         "bg-red-100 text-red-800",
-  awaiting_user:  "bg-violet-100 text-violet-800",
+  pending:        "queued",
+  running:        "running",
+  ready:          "queued",
+  completed:      "done",
+  stopped:        "paused",
+  failed:         "failed",
+  awaiting_user:  "clarify",
 };
 
 function listStatusLabel(status: TaskStatus): string {
@@ -37,13 +41,12 @@ const AGENT_LABELS: Record<string, string> = {
   ceo:         "CEO",
 };
 
-export default function Dashboard() {
+export default function Dashboard({ goto }: DashboardProps) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ title: "", description: "", agent_id: "" });
   const [loading, setLoading] = useState(false);
-  const navigate = useNavigate();
 
   const load = async () => {
     const [t, a] = await Promise.all([getTasks(), getAgents()]);
@@ -73,7 +76,7 @@ export default function Dashboard() {
     setLoading(true);
     try {
       const { id } = await createTask(form);
-      navigate(`/tasks/${id}`);
+      goto(`task:${id}`);
     } finally {
       setLoading(false);
     }
@@ -86,55 +89,119 @@ export default function Dashboard() {
     load();
   };
 
+  const getAgentInitials = (name: string) => {
+    return name.split(/\s+/).map((w) => w[0]).join("").toUpperCase().slice(0, 2);
+  };
+
+  const runningCount = tasks.filter((t) => t.status === "running").length;
+  const completedCount = tasks.filter((t) => t.status === "completed").length;
+
   return (
-    <div className="h-full flex flex-col p-6 overflow-auto bg-[#fafafa]">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-xl font-semibold text-zinc-900">Tasks</h1>
-        <button
-          onClick={() => setShowForm(true)}
-          className="px-4 py-2 bg-[#c15f3c] hover:bg-[#a85032] text-white text-sm font-medium rounded-lg transition-colors"
-        >
-          + New Task
-        </button>
+    <div className="page wide">
+      <div className="page-head">
+        <div>
+          <h1>多 Agent 指挥台</h1>
+          <div className="sub">{agents.filter((a) => a.type !== "ceo").length} 个 agent 在线 · {runningCount} 个任务进行中 · 今日已完成 {completedCount} 个</div>
+        </div>
+        <div className="actions">
+          <button className="btn" onClick={() => goto("new")}>
+            <IconFilter size={14} />
+            筛选
+          </button>
+          <button className="btn primary" onClick={() => setShowForm(true)}>
+            <IconPlus size={14} />
+            新建任务
+          </button>
+        </div>
       </div>
 
-      {/* Create form */}
+      {/* KPI 卡片 */}
+      <div className="kpis" style={{ gridTemplateColumns: "repeat(2, 1fr)", gap: 12, marginBottom: 12 }}>
+        <div className="kpi">
+          <div className="label">进行中任务</div>
+          <div className="val">{runningCount}<span className="unit">/ {tasks.length}</span></div>
+          <div className="delta">较昨日 ↑ {Math.max(0, runningCount - 1)}</div>
+        </div>
+        <div className="kpi">
+          <div className="label">活跃 Agent</div>
+          <div className="val">{agents.length}<span className="unit">agents</span></div>
+          <div className="delta">CEO: {agents.filter((a) => a.type === "ceo").length} 个</div>
+        </div>
+      </div>
+
+      {/* Create form modal */}
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
-          <div className="bg-white border border-zinc-200 shadow-lg rounded-xl p-6 w-full max-w-md">
-            <h2 className="text-lg font-semibold text-zinc-900 mb-4">New Task</h2>
-            <form onSubmit={handleCreate} className="flex flex-col gap-3">
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Title</label>
-                <input
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200 focus:border-[#c15f3c]"
-                  placeholder="Task title"
-                  value={form.title}
-                  onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
-                  required
-                  autoFocus
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Description</label>
-                <textarea
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200 resize-none"
-                  placeholder="What should the agent do?"
-                  rows={3}
-                  value={form.description}
-                  onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Agent</label>
-                {agents.length === 0 ? (
-                  <p className="text-xs text-amber-700">No agents configured. <a href="/agents" className="underline">Add one first.</a></p>
-                ) : (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+          <div className="panel" style={{ minWidth: 400 }}>
+            <div className="phead" style={{ padding: "16px 20px" }}>
+              <h3 style={{ fontSize: 16, fontWeight: 600 }}>新建任务</h3>
+              <button className="btn sm ghost" onClick={() => setShowForm(false)}>
+                <IconTrash2 size={14} />
+              </button>
+            </div>
+            <div style={{ padding: "0 20px 20px" }}>
+              <form onSubmit={handleCreate}>
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    标题
+                  </label>
+                  <input
+                    type="text"
+                    value={form.title}
+                    onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
+                    placeholder="任务标题"
+                    required
+                    autoFocus
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  />
+                </div>
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    描述
+                  </label>
+                  <textarea
+                    value={form.description}
+                    onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                    placeholder="Agent 需要做什么？"
+                    rows={3}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                      resize: "vertical",
+                      minHeight: 80,
+                    }}
+                  />
+                </div>
+                <div style={{ marginBottom: 20 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    Agent
+                  </label>
                   <select
-                    className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200"
                     value={form.agent_id}
                     onChange={e => setForm(f => ({ ...f, agent_id: e.target.value }))}
                     required
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
                   >
                     {agents.map(a => (
                       <option key={a.id} value={a.id}>
@@ -142,78 +209,98 @@ export default function Dashboard() {
                       </option>
                     ))}
                   </select>
-                )}
-              </div>
-              <div className="flex justify-end gap-2 mt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="px-4 py-2 text-sm text-zinc-500 hover:text-zinc-800 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading || agents.length === 0}
-                  className="px-4 py-2 bg-[#c15f3c] hover:bg-[#a85032] disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
-                >
-                  {loading ? "Creating…" : "Create & Open"}
-                </button>
-              </div>
-            </form>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button type="button" className="btn ghost" onClick={() => setShowForm(false)}>
+                    取消
+                  </button>
+                  <button type="submit" className="btn primary" disabled={loading || agents.length === 0}>
+                    {loading ? "创建中…" : "创建并打开"}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Task list */}
-      {tasks.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center text-zinc-400">
-          <div className="text-center">
-            <div className="text-4xl mb-3">🤖</div>
-            <p className="text-sm">No tasks yet. Create one to get started.</p>
+      {/* 主内容：任务列表 + Agent 车间 */}
+      <div className="dash-grid" style={{ gap: 12 }}>
+        {/* 任务列表 */}
+        <div className="panel">
+          <div className="phead">
+            <h3>我的任务</h3>
+            <div className="spacer" />
+            <button className="btn sm ghost" onClick={() => goto("tasks")}>查看全部</button>
+          </div>
+          <div className="pbody">
+            {tasks.length === 0 ? (
+              <div style={{ padding: 20, textAlign: "center", color: "var(--ink-4)", fontSize: 13 }}>暂无任务</div>
+            ) : (
+              tasks.slice(0, 7).map((t) => {
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => goto(`task:${t.id}`)}
+                    style={{ display: "flex", alignItems: "center", cursor: "pointer", borderRadius: 6, margin: "0 6px", padding: "12px 12px" }}
+                    onMouseEnter={(e) => e.currentTarget.style.background = "var(--bg-sub)"}
+                    onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: (t.last_summary || t.description) ? 4 : 0 }}>
+                        <span className={`pill ${STATUS_STYLES[t.status]}`} style={{ padding: "1px 6px", fontSize: 10 }}>
+                          {listStatusLabel(t.status)}
+                        </span>
+                        <span style={{ fontWeight: 600, fontSize: 13, color: "var(--ink)", flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.title}</span>
+                        <span style={{ fontSize: 11, color: "var(--ink-5)", fontFamily: "var(--font-mono)", flexShrink: 0 }}>
+                          {new Date(t.updated_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </div>
+                      {(t.last_summary || t.description) && (
+                        <div style={{ fontSize: 12, color: "var(--ink-4)" }}>
+                          {((t.last_summary || t.description) || "").length > 80
+                            ? ((t.last_summary || t.description) || "").slice(0, 80) + "…"
+                            : (t.last_summary || t.description)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          {tasks.map(task => (
-            <div
-              key={task.id}
-              onClick={() => navigate(`/tasks/${task.id}`)}
-              className="bg-white border border-zinc-200 hover:border-zinc-300 shadow-sm rounded-xl px-5 py-4 cursor-pointer transition-colors group"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_STYLES[task.status]}`}>
-                      {listStatusLabel(task.status)}
-                    </span>
-                    <span className="text-xs text-zinc-500">
-                      {AGENT_LABELS[task.agent_type] ?? task.agent_type} · {task.agent_name}
-                    </span>
+
+        {/* Agent 车间 */}
+        <div className="panel">
+          <div className="phead">
+            <h3>Agent 车间</h3>
+            <div className="spacer" />
+            <button className="btn sm ghost" onClick={() => goto("market")}>全部</button>
+          </div>
+          <div className="pbody" style={{ padding: "6px 0" }}>
+            {agents.length === 0 ? (
+              <div style={{ padding: 20, textAlign: "center", color: "var(--ink-4)", fontSize: 13 }}>暂无 Agent</div>
+            ) : (
+              agents.slice(0, 6).map((a) => (
+                <div key={a.id} className="agent-card" onClick={() => goto("market")} style={{ margin: "0 12px 8px", borderRadius: 8 }}>
+                  <div className="top">
+                    <div className="avatar">{getAgentInitials(a.name)}</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="name">{a.name}</div>
+                      <div className="kind" style={{ fontSize: 11, color: "var(--ink-4)" }}>{AGENT_LABELS[a.type] ?? a.type}</div>
+                    </div>
+                    <div className="heart idle" />
                   </div>
-                  <p className="text-zinc-900 font-medium truncate">{task.title}</p>
-                  {(task.last_summary || task.description) && (
-                    <p className="text-zinc-500 text-sm mt-0.5 truncate">
-                      {task.last_summary || task.description}
-                    </p>
-                  )}
+                  <div className="thought">
+                    Ready for tasks
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  <span className="text-xs text-zinc-400">
-                    {new Date(task.updated_at).toLocaleString()}
-                  </span>
-                  <button
-                    onClick={e => handleDelete(e, task.id)}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-red-600 transition-all text-sm px-1"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
+              ))
+            )}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from agent_prompts import augment_user_message
 from ceo_dispatch import parse_ceo_dispatch
-from ceo_prompts import build_ceo_user_message
+from ceo_prompts import build_ceo_review_prompt, build_ceo_user_message
 from database import db, init_db
 from muti_meta import parse_muti_task_meta
 from pty_manager import PTYManager
@@ -45,6 +45,11 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await db._conn.execute("ALTER TABLE tasks ADD COLUMN last_summary TEXT")
+        await db._conn.commit()
+    except Exception:
+        pass
+    try:
+        await db._conn.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT")
         await db._conn.commit()
     except Exception:
         pass
@@ -206,7 +211,56 @@ async def get_task(tid: str):
         "SELECT * FROM messages WHERE task_id=? ORDER BY timestamp", tid
     )
     result["messages"] = [_message_for_client(dict(m)) for m in msgs]
+    if result.get("agent_type") == "ceo":
+        result["orchestration_children"] = await _orchestration_children(tid)
     return result
+
+
+async def _orchestration_children(parent_tid: str) -> list[dict]:
+    """Child tasks dispatched from a CEO task, with result excerpts."""
+    rows = await db.fetch_all(
+        """
+        SELECT t.id, t.title, t.description, t.status, t.last_summary, t.updated_at, t.created_at,
+               a.name AS agent_name, a.type AS agent_type
+        FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id
+        WHERE t.parent_task_id = ?
+        ORDER BY t.created_at ASC
+        """,
+        parent_tid,
+    )
+    out: list[dict] = []
+    for r in rows:
+        d = dict(r)
+        last_agent = await db.fetch_one(
+            """
+            SELECT content FROM messages
+            WHERE task_id=? AND role='agent'
+            ORDER BY timestamp DESC LIMIT 1
+            """,
+            d["id"],
+        )
+        excerpt = ""
+        if last_agent:
+            excerpt = _display_agent_text(dict(last_agent)["content"])
+            if len(excerpt) > 1200:
+                excerpt = excerpt[:1200] + "…"
+        d["result_excerpt"] = excerpt or None
+        out.append(d)
+    return out
+
+
+@app.get("/api/tasks/{tid}/orchestration")
+async def get_orchestration(tid: str):
+    """Lightweight poll for CEO child task statuses (same shape as get_task.orchestration_children)."""
+    row = await db.fetch_one(
+        "SELECT t.id, a.type AS agent_type FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id WHERE t.id=?",
+        tid,
+    )
+    if not row:
+        raise HTTPException(404)
+    if dict(row).get("agent_type") != "ceo":
+        raise HTTPException(400, "仅 CEO 任务有编排视图")
+    return {"children": await _orchestration_children(tid)}
 
 
 @app.delete("/api/tasks/{tid}")
@@ -235,6 +289,95 @@ async def manual_complete_task(tid: str, data: dict = Body(default_factory=dict)
             now(), tid,
         )
     await broadcast_tasks_invalidate()
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{tid}/ceo-review")
+async def ceo_review_task(tid: str):
+    """Run CEO checklist over child tasks; appends user line + agent review to the CEO task."""
+    row = await db.fetch_one(
+        """
+        SELECT t.*, a.type AS agent_type, a.working_dir, a.extra_args
+        FROM tasks t LEFT JOIN agents a ON t.agent_id = a.id
+        WHERE t.id = ?
+        """,
+        tid,
+    )
+    if not row:
+        raise HTTPException(404)
+    task = dict(row)
+    if task.get("agent_type") != "ceo":
+        raise HTTPException(400, "仅 CEO 任务可执行检查")
+
+    lock = get_lock(tid)
+    async with lock:
+        children = await _orchestration_children(tid)
+        if not children:
+            raise HTTPException(400, "暂无子任务，无法检查")
+
+        cwd = os.path.expanduser(task.get("working_dir") or "~")
+        extra_args = json.loads(task.get("extra_args") or "[]")
+        session_id = task.get("session_id")
+
+        blocks = _format_children_for_ceo_review(children)
+        prompt = build_ceo_review_prompt(blocks)
+
+        uid = str(uuid.uuid4())
+        await db.execute(
+            "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'user',?,?)",
+            uid,
+            tid,
+            "（系统）请根据当前子任务列表与执行摘录，输出 CEO 检查结论。",
+            now(),
+        )
+        await db.execute(
+            "UPDATE tasks SET status='running', updated_at=? WHERE id=?",
+            now(),
+            tid,
+        )
+
+        agent_msg_id = str(uuid.uuid4())
+        full_text = ""
+
+        async def on_chunk(text: str):
+            nonlocal full_text
+            full_text += text
+
+        try:
+            full_text, new_sid = await run_claude_code(
+                prompt, cwd, extra_args, session_id, on_chunk
+            )
+        except Exception as e:
+            logger.error(f"CEO review error: {e}")
+            await db.execute(
+                "UPDATE tasks SET status='failed', updated_at=? WHERE id=?",
+                now(),
+                tid,
+            )
+            await broadcast_tasks_invalidate()
+            raise HTTPException(500, detail=str(e)) from e
+
+        await db.execute(
+            "INSERT INTO messages (id, task_id, role, content, timestamp) VALUES (?,?,'agent',?,?)",
+            agent_msg_id,
+            tid,
+            full_text,
+            now(),
+        )
+        if new_sid and new_sid != session_id:
+            await db.execute(
+                "UPDATE tasks SET session_id=?, updated_at=? WHERE id=?",
+                new_sid,
+                now(),
+                tid,
+            )
+        await db.execute(
+            "UPDATE tasks SET status='ready', updated_at=? WHERE id=?",
+            now(),
+            tid,
+        )
+        await broadcast_tasks_invalidate()
+
     return {"ok": True}
 
 
@@ -418,7 +561,24 @@ async def run_ceo_agent(
     return await run_claude_code(prompt, working_dir, extra_args, session_id, on_chunk)
 
 
-async def _append_ceo_dispatch_tasks(full_text: str) -> str:
+def _format_children_for_ceo_review(children: list[dict]) -> str:
+    parts: list[str] = []
+    for i, c in enumerate(children, 1):
+        tid = c.get("id") or ""
+        short = f"{tid[:8]}…" if len(tid) > 8 else tid
+        parts.append(
+            f"### 子任务 {i}（{short}）\n"
+            f"- 标题: {c.get('title') or ''}\n"
+            f"- 执行代理: {c.get('agent_name') or ''} ({c.get('agent_type') or ''})\n"
+            f"- 状态: {c.get('status') or ''}\n"
+            f"- 交办说明（description）:\n{(c.get('description') or '').strip() or '（无）'}\n"
+            f"- last_summary: {c.get('last_summary') or '（无）'}\n"
+            f"- 末条 agent 回复摘录:\n{(c.get('result_excerpt') or '').strip() or '（尚无）'}\n"
+        )
+    return "\n".join(parts)
+
+
+async def _append_ceo_dispatch_tasks(full_text: str, parent_tid: str) -> str:
     """Create child tasks from CEO block; append human-readable footer to stored message."""
     _, items = parse_ceo_dispatch(full_text)
     if not items:
@@ -438,9 +598,9 @@ async def _append_ceo_dispatch_tasks(full_text: str) -> str:
         title = (it.get("title") or "子任务").strip() or "子任务"
         desc = (it.get("description") or "").strip()
         await db.execute(
-            "INSERT INTO tasks (id, title, description, agent_id, status, output_log, created_at, updated_at)"
-            " VALUES (?,?,?,?,'pending','',?,?)",
-            cid, title[:500], desc[:20000], aid, tn, tn,
+            "INSERT INTO tasks (id, title, description, agent_id, status, output_log, created_at, updated_at, parent_task_id)"
+            " VALUES (?,?,?,?,'pending','',?,?,?)",
+            cid, title[:500], desc[:20000], aid, tn, tn, parent_tid,
         )
         notes.append(f"已创建任务 `{title}` → {cid}")
         await broadcast_tasks_invalidate()
@@ -524,7 +684,7 @@ async def task_ws(websocket: WebSocket, tid: str):
                     full_text, new_session_id = await run_ceo_agent(
                         content, cwd, extra_args, session_id, on_chunk
                     )
-                    full_text = await _append_ceo_dispatch_tasks(full_text)
+                    full_text = await _append_ceo_dispatch_tasks(full_text, tid)
                 else:
                     augmented = augment_user_message(content)
                     if agent_type == "claude_code":
@@ -599,7 +759,7 @@ async def _trigger_first_message(websocket, tid, task, cwd, extra_args, agent_ty
                 full_text, new_session_id = await run_ceo_agent(
                     desc, cwd, extra_args, session_id, on_chunk
                 )
-                full_text = await _append_ceo_dispatch_tasks(full_text)
+                full_text = await _append_ceo_dispatch_tasks(full_text, tid)
             else:
                 augmented = augment_user_message(desc)
                 if agent_type == "claude_code":

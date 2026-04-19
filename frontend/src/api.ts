@@ -1,4 +1,4 @@
-import type { Agent, Task, TaskDetail } from "./types";
+import type { Agent, OrchestrationChild, Task, TaskDetail } from "./types";
 
 const BASE = "/api";
 
@@ -32,6 +32,12 @@ export const completeTaskManual = (id: string, summary?: string) =>
     method: "POST",
     body: JSON.stringify({ summary: summary ?? "" }),
   });
+
+export const getOrchestration = (id: string) =>
+  req<{ children: OrchestrationChild[] }>("/tasks/" + id + "/orchestration");
+
+export const ceoReview = (id: string) =>
+  req<{ ok: boolean }>("/tasks/" + id + "/ceo-review", { method: "POST" });
 export const stopTask = (id: string) =>
   req("/tasks/" + id + "/stop", { method: "POST" });
 export const restartTask = (id: string) =>

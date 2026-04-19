@@ -1,3 +1,4 @@
+import { IconPlus, IconPencil, IconTrash2, IconX } from "../components/icons";
 import { useEffect, useState } from "react";
 import { createAgent, deleteAgent, getAgents, updateAgent } from "../api";
 import type { Agent, AgentType } from "../types";
@@ -6,6 +7,12 @@ const TYPE_LABELS: Record<AgentType, string> = {
   claude_code: "Claude Code",
   hermes:      "Hermes",
   ceo:         "CEO（调度）",
+};
+
+const TYPE_TAGS: Record<AgentType, string> = {
+  claude_code: "Claude",
+  hermes:      "Hermes",
+  ceo:         "CEO",
 };
 
 const EMPTY_FORM = {
@@ -62,130 +69,184 @@ export default function AgentsPage() {
     load();
   };
 
+  const getAgentInitials = (name: string) => {
+    return name.split(/\s+/).map((w) => w[0]).join("").toUpperCase().slice(0, 2);
+  };
+
   return (
-    <div className="h-full flex flex-col p-6 overflow-auto bg-[#fafafa]">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-xl font-semibold text-zinc-900">Agents</h1>
-        <button
-          onClick={openNew}
-          className="px-4 py-2 bg-[#c15f3c] hover:bg-[#a85032] text-white text-sm font-medium rounded-lg transition-colors"
-        >
-          + Add Agent
-        </button>
+    <div className="page wide">
+      <div className="page-head">
+        <div>
+          <h1>Agent 市场</h1>
+          <div className="sub">{agents.length} 个 Agent 已配置</div>
+        </div>
+        <div className="actions">
+          <button className="btn primary" onClick={openNew}>
+            <IconPlus size={14} />
+            添加 Agent
+          </button>
+        </div>
       </div>
 
       {/* Form modal */}
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
-          <div className="bg-white border border-zinc-200 shadow-lg rounded-xl p-6 w-full max-w-md">
-            <h2 className="text-lg font-semibold text-zinc-900 mb-4">
-              {editing ? "Edit Agent" : "Add Agent"}
-            </h2>
-            <form onSubmit={handleSave} className="flex flex-col gap-3">
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Name</label>
-                <input
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200"
-                  placeholder="My Claude"
-                  value={form.name}
-                  onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-                  required
-                  autoFocus
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Type</label>
-                <select
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200"
-                  value={form.type}
-                  onChange={e => setForm(f => ({ ...f, type: e.target.value as AgentType }))}
-                >
-                  <option value="claude_code">Claude Code</option>
-                  <option value="hermes">Hermes</option>
-                  <option value="ceo">CEO（对话调度，需本机 claude CLI）</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">Working Directory</label>
-                <input
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200 font-mono"
-                  placeholder="~"
-                  value={form.working_dir}
-                  onChange={e => setForm(f => ({ ...f, working_dir: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-zinc-500 mb-1">
-                  Extra Args <span className="text-zinc-400">(space-separated)</span>
-                </label>
-                <input
-                  className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-2 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-orange-200 font-mono"
-                  placeholder="e.g. --model claude-opus-4-7"
-                  value={form.extra_args}
-                  onChange={e => setForm(f => ({ ...f, extra_args: e.target.value }))}
-                />
-              </div>
-              <div className="flex justify-end gap-2 mt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="px-4 py-2 text-sm text-zinc-500 hover:text-zinc-800 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#c15f3c] hover:bg-[#a85032] text-white text-sm font-medium rounded-lg transition-colors"
-                >
-                  {editing ? "Save" : "Add"}
-                </button>
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+          <div className="panel" style={{ minWidth: 420 }}>
+            <div className="phead" style={{ padding: "16px 20px" }}>
+              <h3 style={{ fontSize: 16, fontWeight: 600 }}>{editing ? "编辑 Agent" : "添加 Agent"}</h3>
+              <button className="btn sm ghost" onClick={() => setShowForm(false)}>
+                <IconX size={14} />
+              </button>
+            </div>
+            <form onSubmit={handleSave}>
+              <div style={{ padding: "0 20px 20px" }}>
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    名称
+                  </label>
+                  <input
+                    type="text"
+                    value={form.name}
+                    onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                    placeholder="My Claude"
+                    required
+                    autoFocus
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  />
+                </div>
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    类型
+                  </label>
+                  <select
+                    value={form.type}
+                    onChange={e => setForm(f => ({ ...f, type: e.target.value as AgentType }))}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  >
+                    <option value="claude_code">Claude Code</option>
+                    <option value="hermes">Hermes</option>
+                    <option value="ceo">CEO（对话调度，需本机 claude CLI）</option>
+                  </select>
+                </div>
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    工作目录
+                  </label>
+                  <input
+                    type="text"
+                    className="font-mono"
+                    placeholder="~"
+                    value={form.working_dir}
+                    onChange={e => setForm(f => ({ ...f, working_dir: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontFamily: "var(--font-mono)",
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  />
+                </div>
+                <div style={{ marginBottom: 20 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    额外参数
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. --model claude-opus-4-7"
+                    value={form.extra_args}
+                    onChange={e => setForm(f => ({ ...f, extra_args: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontFamily: "var(--font-mono)",
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  />
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button type="button" className="btn ghost" onClick={() => setShowForm(false)}>
+                    取消
+                  </button>
+                  <button type="submit" className="btn primary">
+                    {editing ? "保存" : "添加"}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Agent list */}
+      {/* Agent grid */}
       {agents.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center text-zinc-400">
-          <div className="text-center">
-            <div className="text-4xl mb-3">🤖</div>
-            <p className="text-sm">No agents yet. Add one to get started.</p>
-          </div>
+        <div className="panel" style={{ padding: 60, textAlign: "center", color: "var(--ink-4)" }}>
+          <IconPlus size={32} style={{ margin: "0 auto 16px", opacity: 0.4 }} />
+          <p>暂无 Agent，点击上方添加</p>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="market-grid">
           {agents.map(a => (
-            <div
-              key={a.id}
-              className="bg-white border border-zinc-200 shadow-sm rounded-xl px-5 py-4 flex items-center justify-between group"
-            >
-              <div>
-                <div className="flex items-center gap-2 mb-0.5">
-                  <span className="text-zinc-900 font-medium">{a.name}</span>
-                  <span className="text-xs bg-zinc-100 text-zinc-600 px-2 py-0.5 rounded-full">
-                    {TYPE_LABELS[a.type]}
-                  </span>
+            <div key={a.id} className="market-card group">
+              <div className="top">
+                <div className="avatar">{getAgentInitials(a.name)}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <h4>{a.name}</h4>
+                  <div className="tags">
+                    <span className="tag accent">{TYPE_TAGS[a.type]}</span>
+                  </div>
                 </div>
-                <p className="text-xs text-zinc-500 font-mono">
-                  {a.type === "claude_code" ? "claude" : a.type === "ceo" ? "ceo" : "hermes"}
-                  {a.working_dir !== "~" ? ` · ${a.working_dir}` : ""}
-                  {a.extra_args && a.extra_args !== "[]" ? ` ${JSON.parse(a.extra_args).join(" ")}` : ""}
-                </p>
+                <div className="heart idle" />
               </div>
-              <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button
-                  onClick={() => openEdit(a)}
-                  className="text-xs text-zinc-500 hover:text-zinc-900 px-2 py-1 rounded transition-colors"
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={() => handleDelete(a.id)}
-                  className="text-xs text-zinc-500 hover:text-red-600 px-2 py-1 rounded transition-colors"
-                >
-                  Delete
-                </button>
+              <p className="tagline">
+                {TYPE_LABELS[a.type]}
+                {a.working_dir !== "~" ? ` · ${a.working_dir}` : ""}
+                {a.extra_args && a.extra_args !== "[]" ? ` ${JSON.parse(a.extra_args).join(" ")}` : ""}
+              </p>
+              <div className="foot">
+                <span style={{ fontSize: 11, color: "var(--ink-4)" }}>
+                  {new Date(a.created_at).toLocaleDateString("zh-CN")} 创建
+                </span>
+                <div className="spacer" />
+                <div style={{ display: "flex", gap: 4, opacity: 0 }} className="group-hover:opacity-100 transition-opacity">
+                  <button
+                    className="btn sm ghost"
+                    style={{ padding: "2px 6px" }}
+                    onClick={() => openEdit(a)}
+                  >
+                    <IconPencil size={12} />
+                  </button>
+                  <button
+                    className="btn sm ghost"
+                    style={{ padding: "2px 6px" }}
+                    onClick={() => handleDelete(a.id)}
+                  >
+                    <IconTrash2 size={12} />
+                  </button>
+                </div>
               </div>
             </div>
           ))}

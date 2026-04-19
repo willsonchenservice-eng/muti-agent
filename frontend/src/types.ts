@@ -31,11 +31,27 @@ export interface Task {
   last_summary?: string | null;
 }
 
+/** Child task created by CEO dispatch (parent_task_id → CEO task). */
+export interface OrchestrationChild {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  last_summary?: string | null;
+  updated_at: string;
+  created_at: string;
+  agent_name: string;
+  agent_type: AgentType;
+  /** Stripped last agent reply excerpt for quick scan. */
+  result_excerpt?: string | null;
+}
+
 export interface TaskDetail extends Task {
   working_dir: string;
   extra_args: string;
   output_log: string;
   messages: Message[];
+  orchestration_children?: OrchestrationChild[];
 }
 
 export interface Message {

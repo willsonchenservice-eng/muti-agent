@@ -1,5 +1,7 @@
 import { IconArrowLeft, IconTerminal, IconCheck } from "../components/icons";
 import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import CeoOrchestrationPanel from "../components/CeoOrchestrationPanel";
 import TaskPtyPanel from "../components/TaskPtyPanel";
 import { ceoReview, completeTaskManual, getOrchestration, getTask } from "../api";
@@ -364,10 +366,37 @@ export default function TaskPage({ id, goto }: TaskPageProps) {
 
 function ThinkingDots() {
   return (
-    <div className="thought" style={{ display: "flex", alignItems: "center", gap: 4, padding: 0, border: "none", background: "transparent" }}>
-      <span className="dots">
-        <span /><span /><span />
+    <div style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 6,
+      fontSize: 13,
+      color: "var(--ink-3)",
+    }}>
+      <span>AI 正在思考</span>
+      <span style={{ display: "flex", gap: 3 }}>
+        <span style={{
+          width: 6, height: 6, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "-0.32s",
+        }} />
+        <span style={{
+          width: 6, height: 6, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "-0.16s",
+        }} />
+        <span style={{
+          width: 6, height: 6, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "0s",
+        }} />
       </span>
+      <style>{`
+        @keyframes bounce {
+          0%, 80%, 100% { transform: scale(0); }
+          40% { transform: scale(1); }
+        }
+      `}</style>
     </div>
   );
 }
@@ -377,16 +406,6 @@ function MessageBubble({ msg, showMeta }: { msg: Message | StreamingMessage; sho
   const isStreaming = "streaming" in msg && msg.streaming;
   const raw = "rawContent" in msg ? msg.rawContent : undefined;
   const display = !isUser && showMeta && raw ? raw : msg.content;
-
-  const renderContent = (content: string) => {
-    if (!content) return null;
-    return content.split("\n").map((line, i) => (
-      <span key={i}>
-        {line}
-        {i < content.split("\n").length - 1 && <br />}
-      </span>
-    ));
-  };
 
   if (isUser) {
     return (
@@ -402,7 +421,7 @@ function MessageBubble({ msg, showMeta }: { msg: Message | StreamingMessage; sho
             borderTopRightRadius: 2,
             padding: "10px 14px",
           }}>
-            {renderContent(display)}
+            {display}
           </div>
         </div>
       </div>
@@ -416,19 +435,285 @@ function MessageBubble({ msg, showMeta }: { msg: Message | StreamingMessage; sho
         <div className="name-line">
           <b>Agent</b>
         </div>
-        <div className="content" style={{
-          background: "var(--bg-elev)",
-          border: "1px solid var(--line)",
-          borderRadius: "12px",
-          borderTopLeftRadius: 2,
-          padding: "10px 14px",
-        }}>
-          {renderContent(display)}
-          {isStreaming && (
-            <span style={{ display: "inline-block", width: 2, height: 16, background: "var(--accent)", marginLeft: 4, verticalAlign: "middle", animation: "pulse 1s ease-in-out infinite" }} />
-          )}
+        <div
+          className="content markdown-content"
+          style={{
+            background: "var(--bg-elev)",
+            border: "1px solid var(--line)",
+            borderRadius: "12px",
+            borderTopLeftRadius: 2,
+            padding: "10px 14px",
+            lineHeight: 1.6,
+          }}
+        >
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              h1: ({ children }) => (
+                <h1 style={{
+                  fontSize: 20,
+                  margin: "20px 0 12px",
+                  fontWeight: 700,
+                  color: "var(--ink)",
+                  lineHeight: 1.4,
+                }}>
+                  {children}
+                </h1>
+              ),
+              h2: ({ children }) => (
+                <h2 style={{
+                  fontSize: 18,
+                  margin: "18px 0 10px",
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                  lineHeight: 1.4,
+                }}>
+                  {children}
+                </h2>
+              ),
+              h3: ({ children }) => (
+                <h3 style={{
+                  fontSize: 16,
+                  margin: "16px 0 8px",
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                  lineHeight: 1.4,
+                }}>
+                  {children}
+                </h3>
+              ),
+              h4: ({ children }) => (
+                <h4 style={{
+                  fontSize: 15,
+                  margin: "14px 0 6px",
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                }}>
+                  {children}
+                </h4>
+              ),
+              p: ({ children }) => (
+                <p style={{
+                  margin: "12px 0",
+                  lineHeight: 1.75,
+                  color: "var(--ink-2)",
+                }}>
+                  {children}
+                </p>
+              ),
+              ul: ({ children }) => (
+                <ul style={{
+                  margin: "12px 0",
+                  paddingLeft: 24,
+                  lineHeight: 1.75,
+                }}>
+                  {children}
+                </ul>
+              ),
+              ol: ({ children }) => (
+                <ol style={{
+                  margin: "12px 0",
+                  paddingLeft: 24,
+                  lineHeight: 1.75,
+                }}>
+                  {children}
+                </ol>
+              ),
+              li: ({ children }) => (
+                <li style={{
+                  margin: "6px 0",
+                  color: "var(--ink-2)",
+                }}>
+                  {children}
+                </li>
+              ),
+              code: ({ className, children }) => {
+                const isInline = !className;
+                if (isInline) {
+                  return (
+                    <code style={{
+                      background: "var(--bg-sub)",
+                      padding: "2px 6px",
+                      borderRadius: 4,
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 13,
+                      color: "var(--accent)",
+                      fontWeight: 500,
+                    }}>
+                      {children}
+                    </code>
+                  );
+                }
+                return (
+                  <code style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 13,
+                  }}>
+                    {children}
+                  </code>
+                );
+              },
+              pre: ({ children }) => (
+                <pre style={{
+                  background: "var(--bg-sub)",
+                  padding: "16px",
+                  borderRadius: 8,
+                  overflow: "auto",
+                  fontSize: 13,
+                  fontFamily: "var(--font-mono)",
+                  margin: "16px 0",
+                  lineHeight: 1.6,
+                  border: "1px solid var(--line)",
+                }}>
+                  {children}
+                </pre>
+              ),
+              strong: ({ children }) => (
+                <strong style={{
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                }}>
+                  {children}
+                </strong>
+              ),
+              a: ({ href, children }) => (
+                <a
+                  href={href}
+                  style={{
+                    color: "#106ebe",
+                    textDecoration: "underline",
+                    textUnderlineOffset: 2,
+                  }}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {children}
+                </a>
+              ),
+              blockquote: ({ children }) => (
+                <blockquote style={{
+                  borderLeft: "3px solid var(--ink-4)",
+                  paddingLeft: 16,
+                  margin: "16px 0",
+                  color: "var(--ink-3)",
+                  fontStyle: "italic",
+                }}>
+                  {children}
+                </blockquote>
+              ),
+              table: ({ children }) => (
+                <div style={{ overflowX: "auto", margin: "16px 0" }}>
+                  <table style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    fontSize: 14,
+                  }}>
+                    {children}
+                  </table>
+                </div>
+              ),
+              thead: ({ children }) => (
+                <thead style={{
+                  background: "var(--bg-sub)",
+                  borderBottom: "2px solid var(--line)",
+                }}>
+                  {children}
+                </thead>
+              ),
+              th: ({ children }) => (
+                <th style={{
+                  padding: "10px 14px",
+                  textAlign: "left",
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                  border: "1px solid var(--line)",
+                }}>
+                  {children}
+                </th>
+              ),
+              td: ({ children }) => (
+                <td style={{
+                  padding: "10px 14px",
+                  border: "1px solid var(--line)",
+                  color: "var(--ink-2)",
+                }}>
+                  {children}
+                </td>
+              ),
+              hr: () => (
+                <hr style={{
+                  border: "none",
+                  borderTop: "1px solid var(--line)",
+                  margin: "24px 0",
+                }} />
+              ),
+              del: ({ children }) => (
+                <del style={{ textDecoration: "line-through", color: "var(--ink-4)" }}>
+                  {children}
+                </del>
+              ),
+              input: ({ type, checked, disabled }) => {
+                if (type === "checkbox") {
+                  return (
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={disabled}
+                      style={{ marginRight: 8 }}
+                    />
+                  );
+                }
+                return null;
+              },
+            }}
+          >
+            {display || ""}
+          </ReactMarkdown>
+          {isStreaming && <ThinkingIndicator />}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ThinkingIndicator() {
+  return (
+    <div style={{
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 4,
+      marginLeft: 8,
+      marginTop: 8,
+      padding: "6px 12px",
+      background: "var(--bg-sub)",
+      borderRadius: 12,
+      fontSize: 12,
+      color: "var(--ink-3)",
+    }}>
+      <span style={{ fontWeight: 500 }}>思考中</span>
+      <span style={{ display: "flex", gap: 3 }}>
+        <span style={{
+          width: 5, height: 5, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "-0.32s",
+        }} />
+        <span style={{
+          width: 5, height: 5, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "-0.16s",
+        }} />
+        <span style={{
+          width: 5, height: 5, borderRadius: "50%", background: "var(--accent)",
+          animation: "bounce 1.4s infinite ease-in-out both",
+          animationDelay: "0s",
+        }} />
+      </span>
+      <style>{`
+        @keyframes bounce {
+          0%, 80%, 100% { transform: scale(0); }
+          40% { transform: scale(1); }
+        }
+      `}</style>
     </div>
   );
 }

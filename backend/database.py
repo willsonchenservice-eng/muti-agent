@@ -30,16 +30,27 @@ db = Database()
 
 async def init_db():
     await db.connect()
-    await db._conn.executescript("""
+
+    # Create agents table (new schema)
+    await db._conn.execute("""
         CREATE TABLE IF NOT EXISTS agents (
             id          TEXT PRIMARY KEY,
             name        TEXT NOT NULL,
             type        TEXT NOT NULL,
             working_dir TEXT DEFAULT '~',
             extra_args  TEXT DEFAULT '[]',
+            persona_path TEXT DEFAULT '',
             created_at  TEXT NOT NULL
-        );
+        )
+    """)
 
+    # Try to add persona_path column (ignore if already exists)
+    try:
+        await db._conn.execute("ALTER TABLE agents ADD COLUMN persona_path TEXT DEFAULT '';")
+    except:
+        pass
+
+    await db._conn.executescript("""
         CREATE TABLE IF NOT EXISTS tasks (
             id          TEXT PRIMARY KEY,
             title       TEXT NOT NULL,

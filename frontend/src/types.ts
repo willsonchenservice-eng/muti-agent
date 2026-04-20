@@ -6,6 +6,7 @@ export interface Agent {
   type: AgentType;
   working_dir: string;
   extra_args: string;
+  persona_path: string;
   created_at: string;
 }
 

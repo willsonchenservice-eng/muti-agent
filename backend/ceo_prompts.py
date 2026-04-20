@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
+from persona_loader import inject_persona
 
-def build_ceo_user_message(user_text: str, workers: list[dict]) -> str:
+
+def build_ceo_user_message(user_text: str, workers: list[dict], ceo_agent: dict = None) -> str:
     """Workers: rows from agents table (id, name, type, ...), excluding ceo type."""
-    lines = [
+    base_lines = [
         "你是多 Agent 工作流里的 **CEO（调度官）**。用户通过对话向你提出目标，你需要理解意图并决定是否给「执行代理」新建任务。",
         "",
         "当前可用的执行代理（请用下面的 id 派发）：",
     ]
     if not workers:
-        lines.append("（暂无执行代理 — 请先在 Agents 页面添加 claude_code 或 hermes 类型的代理。）")
+        base_lines.append("（暂无执行代理 — 请先在 Agents 页面添加 claude_code 或 hermes 类型的代理。）")
     else:
         for w in workers:
             aid = w.get("id", "")
             name = w.get("name", "")
             typ = w.get("type", "")
-            lines.append(f"- agent_id: {aid}  |  名称: {name}  |  类型: {typ}")
-    lines.extend(
+            base_lines.append(f"- agent_id: {aid}  |  名称: {name}  |  类型: {typ}")
+    base_lines.extend(
         [
             "",
             "---",
@@ -36,12 +38,17 @@ def build_ceo_user_message(user_text: str, workers: list[dict]) -> str:
             "不要向执行代理重复附加 MUTI_TASK_META 协议块；那是执行代理自己的事。",
         ]
     )
-    return "\n".join(lines)
+    base_prompt = "\n".join(base_lines)
+
+    # Inject CEO persona if available
+    if ceo_agent:
+        return inject_persona(base_prompt, ceo_agent)
+    return base_prompt
 
 
-def build_ceo_review_prompt(child_blocks: str) -> str:
+def build_ceo_review_prompt(child_blocks: str, ceo_agent: dict = None) -> str:
     """Summarize dispatched children for a CEO follow-up review (no user chat line)."""
-    return (
+    base_prompt = (
         "你是多 Agent 工作流中的 **CEO**。下面列出了你已派发的子任务及其当前状态与执行摘录。\n"
         "请给出：\n"
         "1) 每个子任务是否达标、主要风险或缺口\n"
@@ -52,3 +59,6 @@ def build_ceo_review_prompt(child_blocks: str) -> str:
         "---\n"
         "请用中文、分节书写。不要输出 <<<CEO_DISPATCH>>>，除非你确定要再派新任务；若需再派，仍放在回复末尾。"
     )
+    if ceo_agent:
+        return inject_persona(base_prompt, ceo_agent)
+    return base_prompt

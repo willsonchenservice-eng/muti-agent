@@ -20,6 +20,7 @@ const EMPTY_FORM = {
   type: "claude_code" as AgentType,
   working_dir: "~",
   extra_args: "",
+  persona_path: "",
 };
 
 export default function AgentsPage() {
@@ -44,6 +45,7 @@ export default function AgentsPage() {
       type: a.type,
       working_dir: a.working_dir,
       extra_args: JSON.parse(a.extra_args || "[]").join(" "),
+      persona_path: (a as any).persona_path || "",
     });
     setShowForm(true);
   };
@@ -166,7 +168,7 @@ export default function AgentsPage() {
                     }}
                   />
                 </div>
-                <div style={{ marginBottom: 20 }}>
+                <div style={{ marginBottom: 16 }}>
                   <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
                     额外参数
                   </label>
@@ -186,6 +188,30 @@ export default function AgentsPage() {
                       color: "var(--ink)",
                     }}
                   />
+                </div>
+                <div style={{ marginBottom: 20 }}>
+                  <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6, color: "var(--ink)" }}>
+                    人设文件路径
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="~/persona.md（支持绝对/相对路径）"
+                    value={form.persona_path}
+                    onChange={e => setForm(f => ({ ...f, persona_path: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontFamily: "var(--font-mono)",
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                    }}
+                  />
+                  <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4, lineHeight: 1.4 }}>
+                    提示：MD 文件内容会自动注入到每次对话开头，用于定义 Agent 的性格、说话风格、工作方式等。
+                  </div>
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                   <button type="button" className="btn ghost" onClick={() => setShowForm(false)}>
@@ -231,7 +257,7 @@ export default function AgentsPage() {
                   {new Date(a.created_at).toLocaleDateString("zh-CN")} 创建
                 </span>
                 <div className="spacer" />
-                <div style={{ display: "flex", gap: 4, opacity: 0 }} className="group-hover:opacity-100 transition-opacity">
+                <div style={{ display: "flex", gap: 4 }}>
                   <button
                     className="btn sm ghost"
                     style={{ padding: "2px 6px" }}

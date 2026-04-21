@@ -1,3 +1,5 @@
+from persona_loader import inject_persona
+
 MUTI_INSTRUCTIONS = """
 ## Task protocol (required)
 At the END of every assistant reply, append exactly one block:
@@ -14,5 +16,9 @@ Rules:
 """.strip()
 
 
-def augment_user_message(user_text: str) -> str:
-    return user_text.strip() + "\n\n" + MUTI_INSTRUCTIONS
+def augment_user_message(user_text: str, agent: dict = None) -> str:
+    """Augment user message with task protocol and agent persona."""
+    base_msg = user_text.strip() + "\n\n" + MUTI_INSTRUCTIONS
+    if agent:
+        return inject_persona(base_msg, agent)
+    return base_msg

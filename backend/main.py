@@ -143,10 +143,11 @@ async def list_agents():
 async def create_agent(data: dict):
     aid = str(uuid.uuid4())
     await db.execute(
-        "INSERT INTO agents (id, name, type, working_dir, extra_args, created_at) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO agents (id, name, type, working_dir, extra_args, persona_path, created_at) VALUES (?,?,?,?,?,?,?)",
         aid, data["name"], data["type"],
         data.get("working_dir", "~"),
         json.dumps(data.get("extra_args", [])),
+        data.get("persona_path", ""),
         now(),
     )
     return {"id": aid}
@@ -155,10 +156,11 @@ async def create_agent(data: dict):
 @app.put("/api/agents/{aid}")
 async def update_agent(aid: str, data: dict):
     await db.execute(
-        "UPDATE agents SET name=?, type=?, working_dir=?, extra_args=? WHERE id=?",
+        "UPDATE agents SET name=?, type=?, working_dir=?, extra_args=?, persona_path=? WHERE id=?",
         data["name"], data["type"],
         data.get("working_dir", "~"),
         json.dumps(data.get("extra_args", [])),
+        data.get("persona_path", ""),
         aid,
     )
     return {"ok": True}
@@ -320,7 +322,7 @@ async def ceo_review_task(tid: str):
         session_id = task.get("session_id")
 
         blocks = _format_children_for_ceo_review(children)
-        prompt = build_ceo_review_prompt(blocks)
+        prompt = build_ceo_review_prompt(blocks, dict(task))
 
         uid = str(uuid.uuid4())
         await db.execute(
@@ -551,13 +553,14 @@ async def run_ceo_agent(
     extra_args: list,
     session_id: Optional[str],
     on_chunk,
+    ceo_agent: dict = None,
 ) -> tuple[str, Optional[str]]:
     """CEO uses Claude CLI to plan and emit <<<CEO_DISPATCH>>>; requires `claude` on PATH."""
     rows = await db.fetch_all(
         "SELECT id, name, type FROM agents WHERE type != 'ceo' ORDER BY created_at"
     )
     workers = [dict(r) for r in rows]
-    prompt = build_ceo_user_message(user_message, workers)
+    prompt = build_ceo_user_message(user_message, workers, ceo_agent)
     return await run_claude_code(prompt, working_dir, extra_args, session_id, on_chunk)
 
 
@@ -682,11 +685,11 @@ async def task_ws(websocket: WebSocket, tid: str):
             try:
                 if agent_type == "ceo":
                     full_text, new_session_id = await run_ceo_agent(
-                        content, cwd, extra_args, session_id, on_chunk
+                        content, cwd, extra_args, session_id, on_chunk, dict(task)
                     )
                     full_text = await _append_ceo_dispatch_tasks(full_text, tid)
                 else:
-                    augmented = augment_user_message(content)
+                    augmented = augment_user_message(content, dict(task))
                     if agent_type == "claude_code":
                         full_text, new_session_id = await run_claude_code(
                             augmented, cwd, extra_args, session_id, on_chunk
@@ -757,11 +760,11 @@ async def _trigger_first_message(websocket, tid, task, cwd, extra_args, agent_ty
         try:
             if agent_type == "ceo":
                 full_text, new_session_id = await run_ceo_agent(
-                    desc, cwd, extra_args, session_id, on_chunk
+                    desc, cwd, extra_args, session_id, on_chunk, dict(task)
                 )
                 full_text = await _append_ceo_dispatch_tasks(full_text, tid)
             else:
-                augmented = augment_user_message(desc)
+                augmented = augment_user_message(desc, dict(task))
                 if agent_type == "claude_code":
                     full_text, new_session_id = await run_claude_code(
                         augmented, cwd, extra_args, session_id, on_chunk

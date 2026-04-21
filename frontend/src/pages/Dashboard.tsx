@@ -57,8 +57,16 @@ export default function Dashboard({ goto }: DashboardProps) {
 
   useEffect(() => { load(); }, []);
 
+  const getWsBase = (): string => {
+    const httpUrl = localStorage.getItem("muti_backend_url");
+    if (httpUrl) {
+      return httpUrl.replace("http://", "ws://").replace("https://", "wss://").replace(/\/api\/?$/, "");
+    }
+    return "ws://localhost:8000";
+  };
+
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:8000/ws/tasks-feed");
+    const ws = new WebSocket(`${getWsBase()}/ws/tasks-feed`);
     ws.onmessage = e => {
       try {
         const data = JSON.parse(e.data);

@@ -1,6 +1,23 @@
 import type { Agent, OrchestrationChild, Task, TaskDetail } from "./types";
 
-const BASE = "/api";
+// Backend URL - support dynamic config for GitHub Pages deployment
+const getBackendUrl = (): string => {
+  const stored = localStorage.getItem("muti_backend_url");
+  if (stored) return stored;
+  // Default: use relative path for local dev, fallback to localhost for Pages
+  return window.location.hostname === "localhost" ? "/api" : "http://localhost:8000/api";
+};
+
+export const setBackendUrl = (url: string): void => {
+  localStorage.setItem("muti_backend_url", url);
+};
+
+export const getBackendUrlForDisplay = (): string => {
+  return getBackendUrl().replace("/api", "");
+};
+
+// Normalize base URL - ensure no trailing slash
+const BASE = getBackendUrl().replace(/\/$/, "");
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + path, {

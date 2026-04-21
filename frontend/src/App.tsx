@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { Tweaks, type TweaksConfig } from "./components/Tweaks";
@@ -117,6 +117,22 @@ export default function App() {
 }
 
 function SettingsPage() {
+  const [backendUrl, setBackendUrl] = useState(
+    () => localStorage.getItem("muti_backend_url") || ""
+  );
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    const normalizedUrl = backendUrl.trim().replace(/\/$/, "");
+    localStorage.setItem("muti_backend_url", normalizedUrl ? `${normalizedUrl}/api` : "");
+    setTimeout(() => {
+      setSaving(false);
+      // Reload to apply new settings
+      window.location.reload();
+    }, 500);
+  };
+
   return (
     <div className="page">
       <div className="page-head">
@@ -150,12 +166,38 @@ function SettingsPage() {
 
           <div className="setgroup">
             <h3>后端配置</h3>
+            <div className="desc">内网穿透后，在此填入 ngrok/frp 公网地址</div>
             <div className="setrow">
-              <div>
+              <div style={{ flex: 1 }}>
                 <div className="title">API 地址</div>
-                <div className="sub">http://localhost:8000</div>
+                <div className="sub">例如：https://abc123.ngrok.io</div>
               </div>
-              <div className="keybox">已连接</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  type="text"
+                  value={backendUrl}
+                  onChange={(e) => setBackendUrl(e.target.value)}
+                  placeholder="http://localhost:8000"
+                  style={{
+                    width: 280,
+                    padding: "8px 12px",
+                    border: "1px solid var(--line)",
+                    borderRadius: 6,
+                    fontSize: 13,
+                    fontFamily: "var(--font-mono)",
+                    background: "var(--bg)",
+                    color: "var(--ink)",
+                  }}
+                />
+                <button
+                  className="btn primary"
+                  onClick={handleSave}
+                  disabled={saving}
+                  style={{ padding: "8px 16px", fontSize: 13 }}
+                >
+                  {saving ? "保存中..." : "保存"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

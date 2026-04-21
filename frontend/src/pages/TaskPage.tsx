@@ -87,7 +87,15 @@ export default function TaskPage({ id, goto }: TaskPageProps) {
     if (!id) return;
     setConnState("connecting");
 
-    const ws = new WebSocket(`ws://localhost:8000/ws/tasks/${id}`);
+    const getWsBase = (): string => {
+  const httpUrl = localStorage.getItem("muti_backend_url");
+  if (httpUrl) {
+    return httpUrl.replace("http://", "ws://").replace("https://", "wss://").replace(/\/api\/?$/, "");
+  }
+  return "ws://localhost:8000";
+};
+
+const ws = new WebSocket(`${getWsBase()}/ws/tasks/${id}`);
     wsRef.current = ws;
 
     ws.onopen = () => setConnState("connected");
